@@ -513,6 +513,10 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
         raise RuntimeError("Manual answer confirmation or dispute handler remains in group.py")
     if 'current["status"] == "preparing"' not in group_source:
         raise RuntimeError("Host question auto-start patch was not applied")
+    if 'timeout = 180  # Fixed round duration: 3 minutes.' not in group_source:
+        raise RuntimeError("Three-minute round timer patch was not applied")
+    if "На ответ даётся 3 минуты." not in group_source:
+        raise RuntimeError("Three-minute timer message was not applied")
     for index, line in enumerate(group_source.splitlines()):
         if "word:show" in line or "send_message(" in line:
             print(f"KROKOGAME DM-AUDIT group.py:{index+1}: " + " | ".join(group_source.splitlines()[max(0,index-2):index+6]))
@@ -960,16 +964,9 @@ def tournament_participants_keyboard(chat_id: int, tid: int, players: list[dict]
     s += '''
 
 async def _round_operator(callback: CallbackQuery, row: dict) -> bool:
-    if int(row["host_user_id"]) == callback.from_user.id:
-        return True
-    chat_id = callback.message.chat.id if callback.message else row.get("chat_id")
-    if not chat_id:
-        return False
-    try:
-        member = await callback.bot.get_chat_member(chat_id, callback.from_user.id)
-        return member.status in ("administrator", "creator")
-    except Exception:
-        return False
+    # Secret-word navigation is reserved for the actual round host.
+    # Chat administrators do not gain access unless they are also the host.
+    return int(row["host_user_id"]) == callback.from_user.id
 
 
 @router.callback_query(F.data.regexp(r"^word:(prev|next):\\d+$"))
@@ -979,7 +976,7 @@ async def navigate_library_word(callback: CallbackQuery, db: Database):
     if not row or row["status"]!="preparing":
         await callback.answer("Выбор слов доступен только до начала вопроса.",show_alert=True); return
     if not await _round_operator(callback, row):
-        await callback.answer("Менять секретное слово может только ведущий или администратор чата.",show_alert=True); return
+        await callback.answer("Менять секретное слово может только ведущий раунда.",show_alert=True); return
     item=await db.adjacent_library_word(rid,-1 if action=="prev" else 1)
     if not item:
         await callback.answer("В библиотеке нет доступных слов.",show_alert=True); return
