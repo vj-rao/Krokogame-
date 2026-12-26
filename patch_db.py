@@ -711,61 +711,39 @@ def patch_features(root):
     methods = '''
 
     async def adjacent_library_word(self, round_id: int, direction: int) -> dict[str, Any] | None:
+        """Return the immediately adjacent active library word in stable library order."""
         if direction not in (-1, 1):
             raise ValueError("direction must be -1 or 1")
         async with self.connect() as db:
             cur = await db.execute(
-                "SELECT word,status,category FROM rounds WHERE id=?", (round_id,)
+                "SELECT word, status FROM rounds WHERE id=?", (round_id,)
             )
             current = await cur.fetchone()
             if not current or current["status"] != "preparing":
                 return None
 
+            # Navigate the actual word list (stable database ID order), not a
+            # random word from a randomly selected category. This makes Back
+            # return the exact preceding library entry and Next the following one.
             cur = await db.execute(
-                "SELECT DISTINCT category FROM words WHERE active=1 "
-                "ORDER BY category COLLATE NOCASE"
+                "SELECT * FROM words WHERE active=1 ORDER BY id ASC"
             )
-            categories = [row["category"] for row in await cur.fetchall()]
-            if not categories:
+            library = await cur.fetchall()
+            if not library:
                 return None
 
-            # Resolve the currently assigned library category from its actual word first.
-            # Legacy rounds receive a default category during migration, so their stored
-            # category may not match the word until the first navigation click.
-            cur = await db.execute(
-                "SELECT category FROM words WHERE active=1 AND lower(word)=lower(?) LIMIT 1",
-                (current["word"] or "",),
+            current_key = (current["word"] or "").strip().casefold()
+            current_index = next(
+                (i for i, item in enumerate(library)
+                 if (item["word"] or "").strip().casefold() == current_key),
+                None,
             )
-            category_row = await cur.fetchone()
-            current_category = (
-                category_row["category"] if category_row
-                else ((current["category"] or "").strip() or categories[0])
-            )
+            if current_index is None:
+                target_index = 0 if direction == 1 else len(library) - 1
+            else:
+                target_index = (current_index + direction) % len(library)
 
-            category_index = next(
-                (i for i, value in enumerate(categories)
-                 if value.casefold() == current_category.casefold()),
-                -1 if direction == 1 else 0,
-            )
-            next_category = categories[(category_index + direction) % len(categories)]
-
-            cur = await db.execute(
-                "SELECT * FROM words WHERE active=1 AND category=? "
-                "AND id NOT IN (SELECT word_id FROM word_history ORDER BY id DESC LIMIT 60) "
-                "ORDER BY RANDOM() LIMIT 1",
-                (next_category,),
-            )
-            row = await cur.fetchone()
-            if not row:
-                cur = await db.execute(
-                    "SELECT * FROM words WHERE active=1 AND category=? ORDER BY RANDOM() LIMIT 1",
-                    (next_category,),
-                )
-                row = await cur.fetchone()
-            if not row:
-                return None
-
-            out = dict(row)
+            out = dict(library[target_index])
             out["aliases"] = json.loads(out.pop("aliases_json") or "[]")
             return out
 
