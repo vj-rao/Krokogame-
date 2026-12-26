@@ -1178,8 +1178,38 @@ async def tournament_cancel_confirm(callback:CallbackQuery,db:Database,bot:Bot):
     p.write_text(s,encoding='utf-8')
 
 
+def patch_branding(root: Path) -> None:
+    """Replace legacy public-facing CROCO/KrokoShop branding in bundled app files."""
+    replacements = {
+        "КрокоШӨП": "CROCO GAME",
+        "КрокоШоп": "CROCO GAME",
+        "Крокошоп": "CROCO GAME",
+        "KrokoSHOP": "CROCO GAME",
+        "Kroko Shop": "CROCO GAME",
+        "Krokoshop": "CROCO GAME",
+        "KrokoShop": "CROCO GAME",
+    }
+    extensions = {".py", ".json", ".md", ".txt", ".html"}
+    changed = 0
+    for file in root.rglob("*"):
+        if not file.is_file() or file.suffix.lower() not in extensions:
+            continue
+        try:
+            source = file.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        updated = source
+        for old, new in replacements.items():
+            updated = updated.replace(old, new)
+        if updated != source:
+            file.write_text(updated, encoding="utf-8")
+            changed += 1
+    print(f"CROCO GAME branding replacements applied to {changed} files")
+
+
 if __name__ == "__main__":
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/app")
     patch_database(target)
     patch_features(target)
-    print(f"SQLite and game features patches applied in {target}")
+    patch_branding(target)
+    print(f"SQLite, game features and CROCO GAME branding patches applied in {target}")
