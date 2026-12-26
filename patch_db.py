@@ -721,12 +721,7 @@ def patch_features(root):
     methods = '''
 
     async def adjacent_library_word(self, round_id: int, direction: int) -> dict[str, Any] | None:
-        """Move within this round's word history.
-
-        Back restores the exact previous word. Forward replays an existing
-        forward-history entry, or advances one alphabetically ordered theme
-        and chooses a random word inside that theme.
-        """
+        """Back restores the previous word; Next picks a random word in the next theme."""
         if direction not in (-1, 1):
             raise ValueError("direction must be -1 or 1")
 
@@ -746,9 +741,8 @@ def patch_features(root):
                 (round_id,),
             )
             state = await cur.fetchone()
-
             if not state:
-                # Store the originally assigned word as the first history item.
+                # The original word is the first point in this round's own history.
                 await db.execute(
                     "INSERT OR IGNORE INTO round_word_navigation "
                     "(round_id,position,word,category,aliases_json) VALUES(?,?,?,?,?)",
@@ -764,21 +758,19 @@ def patch_features(root):
             else:
                 position = int(state["position"])
 
-            target_position = position + direction
-            cur = await db.execute(
-                "SELECT word,category,aliases_json FROM round_word_navigation "
-                "WHERE round_id=? AND position=?",
-                (round_id, target_position),
-            )
-            target = await cur.fetchone()
-
+            target_position = position - 1
             if direction == -1:
+                cur = await db.execute(
+                    "SELECT word,category,aliases_json FROM round_word_navigation "
+                    "WHERE round_id=? AND position=?",
+                    (round_id, target_position),
+                )
+                target = await cur.fetchone()
                 if not target:
                     await db.rollback()
                     return None
-            elif not target:
-                # No saved forward entry: select a random word from the next
-                # theme in stable alphabetical theme order.
+            else:
+                # Every Forward press advances one theme and draws a fresh random word.
                 cur = await db.execute(
                     "SELECT category FROM words WHERE active=1 "
                     "GROUP BY category ORDER BY category COLLATE NOCASE"
@@ -814,8 +806,9 @@ def patch_features(root):
                     await db.rollback()
                     return None
 
-                # The user moved back and then chose a new forward route:
-                # discard the old forward branch before recording the new word.
+                # If Forward is pressed after Back, replace the abandoned branch
+                # with the newly drawn word from the next theme.
+                target_position = position + 1
                 await db.execute(
                     "DELETE FROM round_word_navigation WHERE round_id=? AND position>?",
                     (round_id, position),
