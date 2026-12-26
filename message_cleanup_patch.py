@@ -1,5 +1,4 @@
 from pathlib import Path
-import re
 
 root = Path("/app")
 main_path = root / "app" / "main.py"
@@ -17,7 +16,6 @@ INFO_TTL_SECONDS = 90
 _last_info_message = {}
 
 def _is_host_message(text, reply_markup):
-    # Preserve the host's persistent game control/prompt message.
     if reply_markup:
         for row in getattr(reply_markup, "inline_keyboard", []) or []:
             for button in row:
@@ -53,7 +51,6 @@ def install_message_cleanup():
         if _is_host_message(text, kwargs.get("reply_markup")):
             return message
 
-        # Delete the prior bot notice only when the new message signals a turn handoff.
         previous = _last_info_message.get(chat_id)
         if _is_turn_handoff(text) and previous and previous != message.message_id:
             try:
@@ -70,11 +67,8 @@ def install_message_cleanup():
 ''', encoding="utf-8")
 
 source = main_path.read_text(encoding="utf-8")
+bootstrap = "from app.message_cleanup import install_message_cleanup\ninstall_message_cleanup()\n"
 if "install_message_cleanup()" not in source:
-    match = re.search(r"(?m)^async def main\([^\n]*\):", source)
-    if not match:
-        raise RuntimeError("Could not locate async main() in app/main.py")
-    insert_at = match.end()
-    source = source[:insert_at] + "\n    from app.message_cleanup import install_message_cleanup\n    install_message_cleanup()\n" + source[insert_at:]
-    main_path.write_text(source, encoding="utf-8")
+    # Install globally as the app module loads, before the bot starts polling.
+    main_path.write_text(bootstrap + source, encoding="utf-8")
 print("CROCO GAME 90-second message cleanup installed")
