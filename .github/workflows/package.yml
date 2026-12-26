@@ -14,21 +14,18 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
-
       - name: Validate Docker build
         run: docker build --pull -t krokogame:package-check .
-
       - name: Assemble server package
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist/Krokogame
-          cp Dockerfile compose.yaml .env.example README.md DEPLOY.md DEPLOY_OTHER_SERVER.md patch_db.py wordbank.json questionbank.json dist/Krokogame/
+          cp Dockerfile compose.yaml .env.example README.md DEPLOY.md DEPLOY_OTHER_SERVER.md patch_db.py gameplay_patch.py message_cleanup_patch.py wordbank.json questionbank.json dist/Krokogame/
           cp -a bundle dist/Krokogame/
           cd dist
           zip -qr Krokogame-standalone-server.zip Krokogame
           sha256sum Krokogame-standalone-server.zip > SHA256SUMS.txt
-
       - name: Upload deployable ZIP
         uses: actions/upload-artifact@v4
         with:
