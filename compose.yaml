@@ -1,0 +1,19 @@
+services:
+  krokogame:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: krokogame
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      TZ: ${TZ:-Asia/Almaty}
+      DATABASE_PATH: ${DATABASE_PATH:-/data/krokogame.sqlite3}
+    volumes:
+      - krokogame_data:/data
+    stop_grace_period: 30s
+
+volumes:
+  krokogame_data:
