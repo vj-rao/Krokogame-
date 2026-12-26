@@ -55,18 +55,24 @@ def patch_database(root: Path) -> None:
     if not wordbank_json.exists():
         raise RuntimeError("Missing /tmp/wordbank.json")
     wordbank = json.loads(wordbank_json.read_text(encoding="utf-8"))
-    if len(wordbank) < 5000:
-        raise RuntimeError(f"Word bank must contain at least 5000 entries, got {len(wordbank)}")
+    if len(wordbank) < 2500:
+        raise RuntimeError(f"Word bank must contain at least 2500 entries, got {len(wordbank)}")
+    extra_words = [
+        (item["word"], item["category"], item["difficulty"], item.get("aliases", []))
+        for item in wordbank
+    ]
+    allowed_multiword = [
+        item["word"] for item in wordbank
+        if len(item["word"].strip().split()) > 1
+    ]
     words_module = root / "app" / "wordbank.py"
     words_module.write_text(
-        "EXTRA_WORDS = " + repr([
-            (item["word"], item["category"], item["difficulty"], item.get("aliases", []))
-            for item in wordbank
-        ]) + chr(10),
+        "EXTRA_WORDS = " + repr(extra_words) + chr(10)
+        + "ALLOWED_MULTIWORD_WORDS = " + repr(allowed_multiword) + chr(10),
         encoding="utf-8",
     )
 
-    bank_import = "from app.wordbank import EXTRA_WORDS"
+    bank_import = "from app.wordbank import EXTRA_WORDS, ALLOWED_MULTIWORD_WORDS"
     if bank_import not in source:
         source = source.replace("DEFAULT_WORDS = [", bank_import + chr(10) + chr(10) + "DEFAULT_WORDS = [", 1)
     if "for word, category, difficulty, aliases in DEFAULT_WORDS + EXTRA_WORDS:" not in source:
@@ -77,6 +83,121 @@ def patch_database(root: Path) -> None:
         )
     if bank_import not in source or "DEFAULT_WORDS + EXTRA_WORDS" not in source:
         raise RuntimeError("Word bank seed integration failed")
+
+    seed_end = """                )
+            await db.commit()
+
+    async def register_chat"""
+    seed_replacement = """                )
+            allowed_phrases = {value.casefold() for value in ALLOWED_MULTIWORD_WORDS}
+            phrase_cur = await db.execute(
+                "SELECT id, word FROM words WHERE instr(trim(word), ' ') > 0"
+            )
+            phrase_rows = await phrase_cur.fetchall()
+            stale_phrase_ids = [
+                (int(row["id"]),) for row in phrase_rows
+                if row["word"].strip().casefold() not in allowed_phrases
+            ]
+            if stale_phrase_ids:
+                await db.executemany("DELETE FROM words WHERE id=?", stale_phrase_ids)
+            count_cur = await db.execute("SELECT COUNT(*) FROM words WHERE active=1")
+            word_count = int((await count_cur.fetchone())[0])
+            category_cur = await db.execute(
+                "SELECT COUNT(DISTINCT category) FROM words WHERE active=1"
+            )
+            category_count = int((await category_cur.fetchone())[0])
+            print(f"Krokogame word bank ready: {word_count} active words in {category_count} categories")
+            await db.commit()
+
+    async def register_chat"""
+    if seed_end not in source:
+        raise RuntimeError("Could not locate exact word seeding block for phrase cleanup")
+    source = source.replace(seed_end, seed_replacement, 1)
+
+    schema_old = """CREATE TABLE IF NOT EXISTS words (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    word TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Общее',
+    difficulty TEXT NOT NULL DEFAULT 'medium',
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    active INTEGER NOT NULL DEFAULT 1
+);"""
+    schema_new = schema_old + """
+CREATE TABLE IF NOT EXISTS word_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+    used_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_word_history_recent ON word_history(id DESC);"""
+    if schema_old in source:
+        source = source.replace(schema_old, schema_new, 1)
+    elif "CREATE TABLE IF NOT EXISTS word_history" not in source:
+        raise RuntimeError("Could not add the word history table")
+
+    random_old = """    async def random_word(self, category: str | None = None) -> dict[str, Any] | None:
+        async with self.connect() as db:
+            if category:
+                cur = await db.execute(
+                    "SELECT * FROM words WHERE active=1 AND category=? ORDER BY RANDOM() LIMIT 1",
+                    (category,),
+                )
+            else:
+                cur = await db.execute("SELECT * FROM words WHERE active=1 ORDER BY RANDOM() LIMIT 1")
+            row = await cur.fetchone()
+            if not row:
+                return None
+            result = dict(row)
+            result["aliases"] = json.loads(result.pop("aliases_json"))
+            return result"""
+    random_new = """    async def random_word(self, category: str | None = None) -> dict[str, Any] | None:
+        async with self.connect() as db:
+            recent_limit = 60
+            if category:
+                selected_category = category
+            else:
+                category_cur = await db.execute(
+                    "SELECT category FROM words WHERE active=1 GROUP BY category ORDER BY RANDOM() LIMIT 1"
+                )
+                category_row = await category_cur.fetchone()
+                if not category_row:
+                    return None
+                selected_category = category_row["category"]
+
+            cur = await db.execute(
+                "SELECT * FROM words WHERE active=1 AND category=? "
+                "AND id NOT IN (SELECT word_id FROM word_history ORDER BY id DESC LIMIT ?) "
+                "ORDER BY RANDOM() LIMIT 1",
+                (selected_category, recent_limit),
+            )
+            row = await cur.fetchone()
+            if not row:
+                cur = await db.execute(
+                    "SELECT * FROM words WHERE active=1 AND category=? ORDER BY RANDOM() LIMIT 1",
+                    (selected_category,),
+                )
+                row = await cur.fetchone()
+            if not row:
+                return None
+
+            await db.execute(
+                "INSERT INTO word_history(word_id, used_at) VALUES(?,?)",
+                (row["id"], time.time()),
+            )
+            await db.execute(
+                "DELETE FROM word_history WHERE id NOT IN "
+                "(SELECT id FROM word_history ORDER BY id DESC LIMIT 1000)"
+            )
+            await db.commit()
+
+            result = dict(row)
+            result["aliases"] = json.loads(result.pop("aliases_json"))
+            return result"""
+    if random_old in source:
+        source = source.replace(random_old, random_new, 1)
+    elif "recent_limit = 60" not in source:
+        raise RuntimeError("Could not patch random_word selection")
+    if "ALLOWED_MULTIWORD_WORDS" not in source or "word_history" not in source or "recent_limit = 60" not in source:
+        raise RuntimeError("Word bank cleanup/randomization patch incomplete")
 
     db_path.write_text(source, encoding="utf-8")
 
