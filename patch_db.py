@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -48,6 +49,34 @@ def patch_database(root: Path) -> None:
         source = source.replace(bad_seed_bindings, good_seed_bindings, 1)
     elif good_seed_bindings not in source:
         raise RuntimeError("Unexpected word-seed SQL bindings; refusing unsafe patch")
+
+    # Install a large, diverse word bank without overwriting custom database entries.
+    wordbank_json = Path("/tmp/wordbank.json")
+    if not wordbank_json.exists():
+        raise RuntimeError("Missing /tmp/wordbank.json")
+    wordbank = json.loads(wordbank_json.read_text(encoding="utf-8"))
+    if len(wordbank) < 5000:
+        raise RuntimeError(f"Word bank must contain at least 5000 entries, got {len(wordbank)}")
+    words_module = root / "app" / "wordbank.py"
+    words_module.write_text(
+        "EXTRA_WORDS = " + repr([
+            (item["word"], item["category"], item["difficulty"], item.get("aliases", []))
+            for item in wordbank
+        ]) + chr(10),
+        encoding="utf-8",
+    )
+
+    bank_import = "from app.wordbank import EXTRA_WORDS"
+    if bank_import not in source:
+        source = source.replace("DEFAULT_WORDS = [", bank_import + chr(10) + chr(10) + "DEFAULT_WORDS = [", 1)
+    if "for word, category, difficulty, aliases in DEFAULT_WORDS + EXTRA_WORDS:" not in source:
+        source = source.replace(
+            "for word, category, difficulty, aliases in DEFAULT_WORDS:",
+            "for word, category, difficulty, aliases in DEFAULT_WORDS + EXTRA_WORDS:",
+            1,
+        )
+    if bank_import not in source or "DEFAULT_WORDS + EXTRA_WORDS" not in source:
+        raise RuntimeError("Word bank seed integration failed")
 
     db_path.write_text(source, encoding="utf-8")
 
