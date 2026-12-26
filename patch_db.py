@@ -123,15 +123,15 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
     group_source = re.sub(r"\n@router.callback_query\\(F\\.data\\.startswith\\(\\\"manual:\\\"\\)\\).*?(?=\n@router.callback_query|\n$)", "\n", group_source, flags=re.S)
     group_source = re.sub(r"\n@router.callback_query\\(F\\.data\\.regexp\\(r\\\"\\^dispute:\\\\d\\+\\$\\\"\\)\\)\nasync def dispute_callback.*?(?=\n?$)", "\n", group_source, flags=re.S)
     group_source = re.sub(
-        r'    if result == "candidate":.*?        return\\n(?=    if result == "won":)',
-        '    if result == "candidate":\\n        return\\n',
+        r'    if result == "candidate":.*?        return\n(?=    if result == "won":)',
+        '    if result == "candidate":\n        return\n',
         group_source, flags=re.S)
     group_source = re.sub(
-        r'\\n@router.callback_query\\(F.data.startswith\\("manual:"\\)\\).*?(?=\\n@router.callback_query|\\Z)',
-        '\\n', group_source, flags=re.S)
+        r'\n@router.callback_query\\(F.data.startswith\\("manual:"\\)\\).*?(?=\n@router.callback_query|\\Z)',
+        '\n', group_source, flags=re.S)
     group_source = re.sub(
-        r'\\n@router.callback_query\\(F.data.regexp\\(r"\\^dispute:\\d\\+\\$"\\)\\)\\nasync def dispute_callback.*\\Z',
-        '\\n', group_source, flags=re.S)
+        r'\n@router.callback_query\\(F.data.regexp\\(r"\\^dispute:\\d\\+\\$"\\)\\)\nasync def dispute_callback.*\\Z',
+        '\n', group_source, flags=re.S)
     if 'confirm_keyboard' in group_source or 'async def dispute_callback' in group_source:
         raise RuntimeError("Manual answer confirmation or dispute handler remains in group.py")
     if 'current["status"] == "preparing"' not in group_source:
