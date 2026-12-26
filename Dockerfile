@@ -4,6 +4,7 @@ WORKDIR /app
 COPY bundle/ /tmp/bundle/
 COPY patch_db.py /tmp/patch_db.py
 COPY wordbank.json /tmp/wordbank.json
+COPY questionbank.json /tmp/questionbank.json
 
 RUN set -eux; cat \
     /tmp/bundle/part-00.b64 \
