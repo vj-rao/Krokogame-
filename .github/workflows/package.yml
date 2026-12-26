@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/Krokogame
-          cp Dockerfile compose.yaml .env.example DEPLOY.md patch_db.py wordbank.json questionbank.json dist/Krokogame/
+          cp Dockerfile compose.yaml .env.example README.md DEPLOY.md DEPLOY_OTHER_SERVER.md patch_db.py wordbank.json questionbank.json dist/Krokogame/
           cp -a bundle dist/Krokogame/
           cd dist
           zip -qr Krokogame-standalone-server.zip Krokogame
