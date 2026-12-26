@@ -523,6 +523,55 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
     game_source = game_source.replace("host_turn_keyboard, host_private_keyboard, dispute_keyboard, confirm_keyboard", "host_turn_keyboard, host_private_keyboard")
     game_source = game_source.replace('        parse_mode="HTML",\n        reply_markup=dispute_keyboard(round_id),\n', '        parse_mode="HTML",\n')
     game_source = game_source.replace("Придумайте вопрос, ответом на который будет это слово. ", "Напишите вопрос или первую подсказку прямо в игровом чате. ")
+    # Do not send an automatic round-control DM to the host. The group message
+    # already contains popup controls for showing the secret and choosing a word.
+    removed_host_dm = 0
+    while "host_private_keyboard(" in game_source:
+        keyboard_at = game_source.find("host_private_keyboard(")
+        call_candidates = [
+            game_source.rfind(token, 0, keyboard_at)
+            for token in (
+                "await bot.send_message(",
+                "await message.bot.send_message(",
+                "await callback.bot.send_message(",
+            )
+        ]
+        call_candidates = [value for value in call_candidates if value >= 0]
+        if not call_candidates:
+            break
+        call_at = max(call_candidates)
+        line_start = game_source.rfind("\\n", 0, call_at) + 1
+        open_at = game_source.find("(", call_at)
+        depth = 0
+        quote = None
+        escaped = False
+        end_at = None
+        for pos in range(open_at, len(game_source)):
+            char = game_source[pos]
+            if quote:
+                if escaped:
+                    escaped = False
+                elif char == "\\\\":
+                    escaped = True
+                elif char == quote:
+                    quote = None
+                continue
+            if char in ("'", '"'):
+                quote = char
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    end_at = pos + 1
+                    break
+        if end_at is None:
+            raise RuntimeError("Could not safely remove host private keyboard message")
+        indent = game_source[line_start:call_at]
+        game_source = game_source[:line_start] + indent + "pass" + game_source[end_at:]
+        removed_host_dm += 1
+    if removed_host_dm:
+        print(f"Krokogame private round-control messages removed: {removed_host_dm}")
     for index, line in enumerate(game_source.splitlines()):
         if "send_message(" in line:
             print(f"KROKOGAME DM-AUDIT game.py:{index+1}: " + " | ".join(game_source.splitlines()[max(0,index-2):index+7]))
