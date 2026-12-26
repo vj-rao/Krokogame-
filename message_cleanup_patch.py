@@ -7,92 +7,83 @@ if not main_path.exists():
     raise RuntimeError("app/main.py not found")
 
 module_path = root / "app" / "message_cleanup.py"
-module_path.write_text(r'''"""Timed cleanup for CROCO GAME group messages and turn handoff notices."""
+module_path.write_text(r'''"""Reliable 90-second deletion for all CROCO GAME bot group messages."""
 import asyncio
 import logging
 from aiogram import Bot
 
 log = logging.getLogger(__name__)
 INFO_TTL_SECONDS = 90
-_last_turn_message: dict[int, int] = {}
-
-
-def _is_host_control_message(reply_markup) -> bool:
-    """The group host-control card stays until the next player takes the turn."""
-    if not reply_markup:
-        return False
-    for row in getattr(reply_markup, "inline_keyboard", []) or []:
-        for button in row:
-            data = getattr(button, "callback_data", "") or ""
-            if data.startswith(("word:show:", "word:prev:", "word:next:", "hostq:")):
-                return True
-    return False
-
-
-def _is_turn_handoff(text: str | None) -> bool:
-    value = (text or "").casefold()
-    return any(marker in value for marker in (
-        "ход переходит к", "ход переходит новому ведущему",
-        "ход переходит к новому ведущему",
-    ))
 
 
 async def _delete_later(bot: Bot, chat_id: int, message_id: int) -> None:
     await asyncio.sleep(INFO_TTL_SECONDS)
     try:
         await bot.delete_message(chat_id=chat_id, message_id=message_id)
-    except Exception as exc:
-        log.debug("Auto-delete skipped for %s/%s: %s", chat_id, message_id, exc)
+        log.info("Auto-deleted bot message %s/%s after %ss",
+                 chat_id, message_id, INFO_TTL_SECONDS)
+    except Exception:
+        log.exception("Auto-delete failed for bot message %s/%s",
+                      chat_id, message_id)
+
+
+def _schedule_from_result(bot, result):
+    """Schedule deletion based on Telegram's returned Message, not input chat_id."""
+    messages = result if isinstance(result, (list, tuple)) else [result]
+    for message in messages:
+        chat = getattr(message, "chat", None)
+        message_id = getattr(message, "message_id", None)
+        if chat is None or message_id is None:
+            continue
+        # Keep private messages (notably the host's secret-word DM).
+        if getattr(chat, "type", None) not in {"group", "supergroup"}:
+            continue
+        asyncio.create_task(_delete_later(bot, chat.id, message_id))
 
 
 def install_message_cleanup() -> None:
     if getattr(Bot, "_croco_cleanup_installed", False):
         return
 
-    original_send_message = Bot.send_message
+    method_names = (
+        "send_message", "send_photo", "send_video", "send_document",
+        "send_animation", "send_audio", "send_voice", "send_video_note",
+        "send_sticker", "send_location", "send_venue", "send_contact",
+        "send_poll", "send_dice",
+    )
+    for method_name in method_names:
+        original = getattr(Bot, method_name, None)
+        if original is None:
+            continue
 
-    async def send_message_with_cleanup(self, chat_id, text, *args, **kwargs):
-        message = await original_send_message(self, chat_id, text, *args, **kwargs)
-
-        # Positive Telegram chat IDs are private chats. Keep direct host
-        # messages, including the secret-word notification, untouched.
-        try:
-            numeric_chat_id = int(chat_id)
-        except (TypeError, ValueError):
-            return message
-        if numeric_chat_id > 0:
-            return message
-
-        if _is_turn_handoff(text):
-            previous_id = _last_turn_message.get(numeric_chat_id)
-            if previous_id and previous_id != message.message_id:
+        def make_wrapper(original_method, name):
+            async def wrapped(self, *args, **kwargs):
+                result = await original_method(self, *args, **kwargs)
                 try:
-                    await self.delete_message(
-                        chat_id=numeric_chat_id, message_id=previous_id
-                    )
-                except Exception as exc:
-                    log.debug(
-                        "Previous turn notice already gone %s/%s: %s",
-                        numeric_chat_id, previous_id, exc,
-                    )
-            _last_turn_message[numeric_chat_id] = message.message_id
+                    _schedule_from_result(self, result)
+                except Exception:
+                    log.exception("Could not schedule cleanup for Bot.%s", name)
+                return result
+            wrapped.__name__ = original_method.__name__
+            return wrapped
 
-        # The control card is not a generic information message: it remains
-        # available to the selected host, but is removed on the next handoff.
-        if _is_host_control_message(kwargs.get("reply_markup")):
-            return message
+        setattr(Bot, method_name, make_wrapper(original, method_name))
 
-        asyncio.create_task(
-            _delete_later(self, numeric_chat_id, message.message_id)
-        )
-        return message
+    original_media_group = getattr(Bot, "send_media_group", None)
+    if original_media_group:
+        async def send_media_group_with_cleanup(self, *args, **kwargs):
+            result = await original_media_group(self, *args, **kwargs)
+            _schedule_from_result(self, result)
+            return result
+        Bot.send_media_group = send_media_group_with_cleanup
 
-    Bot.send_message = send_message_with_cleanup
     Bot._croco_cleanup_installed = True
+    log.info("CROCO GAME automatic group message deletion enabled: %ss",
+             INFO_TTL_SECONDS)
 ''', encoding="utf-8")
 
 source = main_path.read_text(encoding="utf-8")
 bootstrap = "from app.message_cleanup import install_message_cleanup\ninstall_message_cleanup()\n"
 if "install_message_cleanup()" not in source:
     main_path.write_text(bootstrap + source, encoding="utf-8")
-print("CROCO GAME 90-second cleanup and turn-handoff cleanup installed")
+print("CROCO GAME reliable all-method 90-second cleanup installed")
