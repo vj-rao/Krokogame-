@@ -105,6 +105,26 @@ def patch_database(root: Path) -> None:
             ]
             if stale_phrase_ids:
                 await db.executemany("DELETE FROM words WHERE id=?", stale_phrase_ids)
+
+            # Reclassify legacy entries that were previously stored in "Разное"
+            # so each curated theme reaches its intended size in the persistent DB.
+            curated_word_meta = {
+                word.strip().casefold(): (category, difficulty)
+                for word, category, difficulty, _aliases in EXTRA_WORDS
+            }
+            existing_words_cur = await db.execute("SELECT id, word FROM words")
+            existing_words = await existing_words_cur.fetchall()
+            category_updates = []
+            for existing in existing_words:
+                meta = curated_word_meta.get(existing["word"].strip().casefold())
+                if meta:
+                    category_updates.append((meta[0], meta[1], int(existing["id"])))
+            if category_updates:
+                await db.executemany(
+                    "UPDATE words SET category=?, difficulty=? WHERE id=?",
+                    category_updates,
+                )
+
             await db.execute("UPDATE words SET category=TRIM(category)")
             await db.execute("UPDATE words SET category='Спорт' WHERE category='Спорт и игры'")
             allowed_categories = [
