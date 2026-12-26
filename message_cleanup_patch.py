@@ -10,7 +10,6 @@ module_path = root / "app" / "message_cleanup.py"
 module_path.write_text(r'''"""Telegram bot message cleanup: auto-delete info after 90s and clear previous turn notices."""
 import asyncio
 import logging
-from collections import defaultdict
 from aiogram import Bot
 
 log = logging.getLogger(__name__)
@@ -27,6 +26,15 @@ def _is_host_message(text, reply_markup):
                     return True
     text = (text or "").casefold()
     return "сообщение ведущего" in text or "ведущий раунда" in text or "🎤 ведущий" in text
+
+def _is_turn_handoff(text):
+    text = (text or "").casefold()
+    markers = (
+        "передал ход", "передаёт ход", "передает ход",
+        "ход переходит", "теперь ваш ход", "ваш ход",
+        "следующим ведущим", "новый ведущий",
+    )
+    return any(marker in text for marker in markers)
 
 async def _delete_later(bot, chat_id, message_id):
     await asyncio.sleep(INFO_TTL_SECONDS)
@@ -45,14 +53,13 @@ def install_message_cleanup():
         if _is_host_message(text, kwargs.get("reply_markup")):
             return message
 
-        # On a new informational/game notice, clear the previous bot notice
-        # for this chat so turn handoffs do not leave a stack of stale messages.
+        # Delete the prior bot notice only when the new message signals a turn handoff.
         previous = _last_info_message.get(chat_id)
-        if previous and previous != message.message_id:
+        if _is_turn_handoff(text) and previous and previous != message.message_id:
             try:
                 await self.delete_message(chat_id=chat_id, message_id=previous)
             except Exception as exc:
-                log.debug("Previous notice already gone %s/%s: %s", chat_id, previous, exc)
+                log.debug("Previous turn notice already gone %s/%s: %s", chat_id, previous, exc)
 
         _last_info_message[chat_id] = message.message_id
         asyncio.create_task(_delete_later(self, chat_id, message.message_id))
