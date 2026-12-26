@@ -108,17 +108,41 @@ def patch_database(root: Path) -> None:
 
             # Reclassify legacy entries that were previously stored in "Разное"
             # so each curated theme reaches its intended size in the persistent DB.
-            curated_word_meta = {
-                word.strip().casefold(): (category, difficulty)
-                for word, category, difficulty, _aliases in EXTRA_WORDS
-            }
-            existing_words_cur = await db.execute("SELECT id, word FROM words")
+            curated_word_meta = {}
+            canonical_by_key = {}
+            for word, category, difficulty, _aliases in EXTRA_WORDS:
+                key = " ".join(
+                    word.strip().casefold().replace("ё", "е")
+                    .replace("-", " ").replace("—", " ").replace("–", " ")
+                    .replace("_", " ").split()
+                )
+                curated_word_meta[key] = (category, difficulty)
+                canonical_by_key[key] = word
+
+            existing_words_cur = await db.execute("SELECT id, word FROM words ORDER BY id")
             existing_words = await existing_words_cur.fetchall()
-            category_updates = []
+            grouped_words = {}
             for existing in existing_words:
-                meta = curated_word_meta.get(existing["word"].strip().casefold())
+                key = " ".join(
+                    existing["word"].strip().casefold().replace("ё", "е")
+                    .replace("-", " ").replace("—", " ").replace("–", " ")
+                    .replace("_", " ").split()
+                )
+                grouped_words.setdefault(key, []).append(existing)
+
+            category_updates = []
+            duplicate_ids = []
+            for key, rows in grouped_words.items():
+                canonical = canonical_by_key.get(key)
+                keeper = next((row for row in rows if row["word"] == canonical), rows[0])
+                duplicate_ids.extend(
+                    (int(row["id"]),) for row in rows if int(row["id"]) != int(keeper["id"])
+                )
+                meta = curated_word_meta.get(key)
                 if meta:
-                    category_updates.append((meta[0], meta[1], int(existing["id"])))
+                    category_updates.append((meta[0], meta[1], int(keeper["id"])))
+            if duplicate_ids:
+                await db.executemany("DELETE FROM words WHERE id=?", duplicate_ids)
             if category_updates:
                 await db.executemany(
                     "UPDATE words SET category=?, difficulty=? WHERE id=?",
