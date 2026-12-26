@@ -185,6 +185,82 @@ def patch_database(root: Path) -> None:
                 word_count, category_count, phrase_count
             )
             logging.info("Krokogame theme counts: %s", theme_summary)
+
+            # Seed authored offline questions, then give every remaining library
+            # word a clearly marked host prompt scaffold.
+            from app.questionbank import QUESTION_BANK
+            curated_words = set()
+            for entry in QUESTION_BANK:
+                cur = await db.execute(
+                    "SELECT id FROM words WHERE active=1 AND lower(word)=lower(?) LIMIT 1",
+                    (entry["word"],),
+                )
+                word_row = await cur.fetchone()
+                if not word_row:
+                    logging.warning("Question bank word is not in dictionary: %s", entry["word"])
+                    continue
+                word_id = int(word_row["id"])
+                curated_words.add(word_id)
+                for q in entry.get("questions", []):
+                    await db.execute(
+                        "INSERT OR IGNORE INTO word_questions "
+                        "(word_id,question_text,hint_text,difficulty,source) VALUES(?,?,?,?, 'curated')",
+                        (word_id, q["text"], q.get("hint", ""), q.get("difficulty", "medium")),
+                    )
+                await db.execute(
+                    "DELETE FROM word_questions WHERE word_id=? AND source='template'",
+                    (word_id,),
+                )
+
+            question_templates = {
+                "Животные": ("Какое животное [добавьте одну узнаваемую особенность, среду обитания или поведение]?", "Опишите место обитания, питание, внешний вид или необычную повадку."),
+                "Еда": ("Какое блюдо или продукт [добавьте ингредиент, способ приготовления или вкус]?", "Подскажите основной ингредиент, способ приготовления или в какой ситуации это едят."),
+                "География": ("Какой географический объект [добавьте расположение или природную особенность]?", "Опишите форму, расположение, происхождение или природное явление."),
+                "Города и страны": ("Какой город или страна [добавьте известный ориентир, традицию или расположение]?", "Назовите достопримечательность, регион, язык или характерную традицию, не раскрывая название."),
+                "Природа": ("Какое растение или природное явление [добавьте внешнюю особенность или условия появления]?", "Опишите внешний вид, сезон, место произрастания или условия возникновения."),
+                "Профессии": ("Как называется специалист, который [опишите его основную работу, не называя профессию]?", "Подскажите, с чем работает этот человек и какую задачу решает."),
+                "Техника": ("Какое устройство [объясните, что оно делает и где применяется]?", "Опишите назначение, принцип работы или ситуацию, в которой его используют."),
+                "Транспорт": ("Какой вид транспорта [опишите среду передвижения или назначение]?", "Подскажите, по чему или где он движется и для чего нужен."),
+                "Спорт": ("В каком виде спорта [опишите цель и основные действия участников]?", "Опишите инвентарь, правила, площадку или главный способ набрать очки."),
+                "Музыка": ("Какой музыкальный инструмент [опишите звучание, способ игры или семейство]?", "Подскажите, чем извлекают звук и где можно услышать этот инструмент."),
+                "Искусство": ("Какой вид искусства или художественная техника [опишите материал или способ создания]?", "Расскажите, из чего и каким способом создают такую работу."),
+                "Космос": ("Какой объект космоса [опишите его свойства, движение или излучение]?", "Подскажите, где он находится и чем интересен астрономам."),
+                "Наука": ("Какое научное явление или понятие [опишите его действие или применение]?", "Добавьте пример из лаборатории, природы или повседневной жизни."),
+                "Предметы": ("Какой предмет [опишите назначение, форму или место применения]?", "Подскажите, для чего он нужен, из чего сделан или где обычно лежит."),
+                "Эмоции и понятия": ("Как называется чувство или понятие, которое [опишите ситуацию или проявление]?", "Опишите, что человек чувствует или как это понятие проявляется в жизни."),
+                "Развлечения": ("Какое развлечение или игра [опишите правила или формат участия]?", "Расскажите, что делают участники и как обычно проходит такое занятие."),
+                "Разное": ("Что это за предмет, явление или понятие, которое [добавьте характерную функцию или признак]?", "Выберите один конкретный признак, назначение или пример применения."),
+            }
+            words_cur = await db.execute(
+                "SELECT w.id,w.category FROM words w WHERE w.active=1 "
+                "AND NOT EXISTS (SELECT 1 FROM word_questions q WHERE q.word_id=w.id AND q.active=1)"
+            )
+            for word_row in await words_cur.fetchall():
+                template_text, template_hint = question_templates.get(
+                    word_row["category"], question_templates["Разное"]
+                )
+                await db.execute(
+                    "INSERT OR IGNORE INTO word_questions "
+                    "(word_id,question_text,hint_text,difficulty,source) VALUES(?,?,?,'medium','template')",
+                    (int(word_row["id"]), template_text, template_hint),
+                )
+
+            question_count_cur = await db.execute(
+                "SELECT COUNT(*) FROM word_questions WHERE active=1"
+            )
+            question_count = int((await question_count_cur.fetchone())[0])
+            curated_count_cur = await db.execute(
+                "SELECT COUNT(*) FROM word_questions WHERE active=1 AND source='curated'"
+            )
+            curated_count = int((await curated_count_cur.fetchone())[0])
+            template_count_cur = await db.execute(
+                "SELECT COUNT(*) FROM word_questions WHERE active=1 AND source='template'"
+            )
+            template_count = int((await template_count_cur.fetchone())[0])
+            logging.info(
+                "Krokogame host questions ready: %s total, %s authored, %s templates for all dictionary words",
+                question_count, curated_count, template_count
+            )
             await db.commit()
 
     async def register_chat"""
@@ -442,6 +518,17 @@ def once(s, old, new, label):
     return s.replace(old, new, 1)
 
 def patch_features(root):
+    questionbank_path = Path("/tmp/questionbank.json")
+    if not questionbank_path.exists():
+        raise RuntimeError("Missing /tmp/questionbank.json")
+    question_bank = json.loads(questionbank_path.read_text(encoding="utf-8"))
+    if len(question_bank) < 100:
+        raise RuntimeError(f"Question bank must contain at least 100 curated words, got {len(question_bank)}")
+    question_module = root / "app" / "questionbank.py"
+    question_module.write_text(
+        "QUESTION_BANK = " + repr(question_bank) + chr(10),
+        encoding="utf-8",
+    )
     p = root/'app/db.py'; s = p.read_text(encoding='utf-8')
     s = once(s, '            await db.executescript(SCHEMA)\n', '''            await db.executescript(SCHEMA)
             await db.execute("CREATE TABLE IF NOT EXISTS word_history (id INTEGER PRIMARY KEY AUTOINCREMENT, word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE, used_at REAL NOT NULL)")
@@ -455,6 +542,19 @@ def patch_features(root):
             column_names = {row["name"] for row in await round_columns.fetchall()}
             if "category" not in column_names:
                 await db.execute("ALTER TABLE rounds ADD COLUMN category TEXT NOT NULL DEFAULT 'Разное'")
+            await db.execute("""CREATE TABLE IF NOT EXISTS word_questions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+                question_text TEXT NOT NULL,
+                hint_text TEXT NOT NULL DEFAULT '',
+                difficulty TEXT NOT NULL DEFAULT 'medium',
+                source TEXT NOT NULL DEFAULT 'curated',
+                use_count INTEGER NOT NULL DEFAULT 0,
+                last_used_at REAL,
+                active INTEGER NOT NULL DEFAULT 1,
+                UNIQUE(word_id, question_text)
+            )""")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_word_questions_rotation ON word_questions(word_id,active,use_count,last_used_at)")
 ''', 'db migrations')
     s = once(s, '''            await db.execute("UPDATE rounds SET word=?,answer=?,aliases_json=? WHERE id=? AND status='preparing'",
                              (word, word, json.dumps(aliases or [], ensure_ascii=False), round_id))
@@ -596,6 +696,54 @@ def patch_features(root):
             if not row: return None
             await db.execute("UPDATE tournaments SET status='cancelled' WHERE id=?", (tournament_id,))
             await db.commit(); return dict(row)
+
+    async def next_host_question(self, round_id: int) -> dict[str, Any] | None:
+        async with self.connect() as db:
+            cur = await db.execute(
+                "SELECT r.word,r.category,r.status,w.id AS word_id,w.category AS word_category "
+                "FROM rounds r LEFT JOIN words w ON lower(w.word)=lower(r.word) AND w.active=1 "
+                "WHERE r.id=?",
+                (round_id,),
+            )
+            current = await cur.fetchone()
+            if not current or current["status"] not in ("preparing", "active"):
+                return None
+
+            word_id = current["word_id"]
+            if word_id is None:
+                return {
+                    "word": current["word"],
+                    "category": current["category"] or "Разное",
+                    "question_text": "Как можно описать это слово, не называя его напрямую?",
+                    "hint_text": "Назовите назначение, место, внешний вид или одну характерную особенность.",
+                    "difficulty": "medium",
+                    "source": "template",
+                    "use_count": 1,
+                }
+
+            cur = await db.execute(
+                "SELECT * FROM word_questions WHERE word_id=? AND active=1 "
+                "ORDER BY use_count ASC, COALESCE(last_used_at,0) ASC, "
+                "CASE source WHEN 'curated' THEN 0 ELSE 1 END, RANDOM() LIMIT 1",
+                (int(word_id),),
+            )
+            question = await cur.fetchone()
+            if not question:
+                return None
+
+            now = time.time()
+            await db.execute(
+                "UPDATE word_questions SET use_count=use_count+1,last_used_at=? WHERE id=?",
+                (now, int(question["id"])),
+            )
+            await db.commit()
+            result = dict(question)
+            result.update({
+                "word": current["word"],
+                "category": current["word_category"] or current["category"] or "Разное",
+                "use_count": int(question["use_count"]) + 1,
+            })
+            return result
 '''
     if 'async def adjacent_library_word' not in s: s = s.rstrip()+methods+'\n'
     p.write_text(s,encoding='utf-8')
@@ -609,6 +757,7 @@ def host_turn_keyboard_with_library(bot_username: str, round_id: int) -> InlineK
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="👁 Показать слово (только ведущему)", callback_data=f"word:show:{round_id}")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"word:prev:{round_id}"), InlineKeyboardButton(text="Вперёд ➡️", callback_data=f"word:next:{round_id}")],
+        [InlineKeyboardButton(text="💡 Вопрос-подсказка", callback_data=f"hostq:{round_id}")],
         [InlineKeyboardButton(text="✍️ Заменить слово", url=f"{url}?start=custom_{round_id}")]])
 
 
@@ -616,7 +765,14 @@ def host_private_keyboard_with_library(bot_username: str, round_id: int) -> Inli
     url = f"https://t.me/{bot_username}"
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"word:prev:{round_id}"), InlineKeyboardButton(text="Вперёд ➡️", callback_data=f"word:next:{round_id}")],
+        [InlineKeyboardButton(text="💡 Вопрос-подсказка", callback_data=f"hostq:{round_id}")],
         [InlineKeyboardButton(text="✍️ Заменить слово", url=f"{url}?start=custom_{round_id}")]])
+
+
+def host_question_keyboard(round_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 Другой вариант вопроса", callback_data=f"hostq:{round_id}")],
+    ])
 
 
 def tournament_current_keyboard(chat_id: int, tid: int) -> InlineKeyboardMarkup:
@@ -696,6 +852,57 @@ async def navigate_library_word(callback: CallbackQuery, db: Database):
         )
     except Exception:
         pass
+
+    s += '''
+
+@router.callback_query(F.data.regexp(r"^hostq:\\d+$"))
+async def host_question_helper(callback: CallbackQuery, db: Database):
+    try:
+        round_id = int(callback.data.split(":")[1])
+    except (IndexError, ValueError):
+        await callback.answer("Не удалось определить раунд.", show_alert=True)
+        return
+    row = await db.get_round(round_id)
+    if not row or row.get("status") not in ("preparing", "active"):
+        await callback.answer("Этот раунд уже завершён.", show_alert=True)
+        return
+    if int(row["host_user_id"]) != callback.from_user.id:
+        await callback.answer("Подсказки доступны только ведущему этого раунда.", show_alert=True)
+        return
+
+    item = await db.next_host_question(round_id)
+    if not item:
+        await callback.answer("Для этого слова пока нет подсказки.", show_alert=True)
+        return
+
+    import html as html_module
+    from app.keyboards import host_question_keyboard
+    if item["source"] == "curated":
+        title = "💡 <b>Готовый вопрос из библиотеки</b>"
+        note = "Можно скопировать и отправить в игровой чат."
+    else:
+        title = "🧩 <b>Заготовка для вопроса</b>"
+        note = "Это не готовая загадка: добавьте конкретную особенность слова, не называя ответ."
+    difficulty = {"easy": "лёгкий", "medium": "средний", "hard": "сложный"}.get(item.get("difficulty"), "средний")
+    text = (
+        f"{title}\\n"
+        f"📚 Тема: <b>{html_module.escape(item['category'])}</b>\\n"
+        f"🎯 Секретное слово: <b>{html_module.escape(item['word'])}</b>\\n"
+        f"🎚 Сложность: {difficulty}\\n\\n"
+        f"<b>Вопрос:</b>\\n{html_module.escape(item['question_text'])}\\n\\n"
+        f"<b>Подсказка ведущему:</b>\\n{html_module.escape(item.get('hint_text') or '')}\\n\\n"
+        f"<i>{note}</i>"
+    )
+    try:
+        await callback.bot.send_message(
+            callback.from_user.id,
+            text,
+            parse_mode="HTML",
+            reply_markup=host_question_keyboard(round_id),
+        )
+        await callback.answer("Вопрос отправлен вам в личные сообщения.")
+    except Exception:
+        await callback.answer("Не удалось отправить сообщение. Откройте личный чат с ботом и нажмите ещё раз.", show_alert=True)
 '''
     p.write_text(s,encoding='utf-8')
 
