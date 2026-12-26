@@ -451,6 +451,10 @@ def patch_features(root):
                 user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                 banned_by INTEGER NOT NULL, banned_at REAL NOT NULL,
                 PRIMARY KEY(tournament_id,user_id))""")
+            round_columns = await db.execute("PRAGMA table_info(rounds)")
+            column_names = {row["name"] for row in await round_columns.fetchall()}
+            if "category" not in column_names:
+                await db.execute("ALTER TABLE rounds ADD COLUMN category TEXT NOT NULL DEFAULT 'Разное'")
 ''', 'db migrations')
     s = once(s, '''            await db.execute("UPDATE rounds SET word=?,answer=?,aliases_json=? WHERE id=? AND status='preparing'",
                              (word, word, json.dumps(aliases or [], ensure_ascii=False), round_id))
@@ -492,6 +496,25 @@ def patch_features(root):
             out = dict(rows[(i+direction) % len(rows)])
             out["aliases"] = json.loads(out.pop("aliases_json") or "[]")
             return out
+
+    async def set_library_round_word(self, round_id: int, word: str, category: str, aliases: list[str] | None = None) -> bool:
+        async with self.connect() as db:
+            cur = await db.execute(
+                "UPDATE rounds SET word=?,answer=?,aliases_json=?,category=? "
+                "WHERE id=? AND status='preparing'",
+                (word, word, json.dumps(aliases or [], ensure_ascii=False), category, round_id),
+            )
+            if cur.rowcount != 1:
+                await db.rollback()
+                return False
+            cur = await db.execute("SELECT id FROM words WHERE active=1 AND lower(word)=lower(?) LIMIT 1", (word,))
+            word_row = await cur.fetchone()
+            if word_row:
+                await db.execute("DELETE FROM word_history WHERE word_id=?", (word_row["id"],))
+                await db.execute("INSERT INTO word_history(word_id,used_at) VALUES(?,?)", (word_row["id"], time.time()))
+                await db.execute("DELETE FROM word_history WHERE id NOT IN (SELECT id FROM word_history ORDER BY id DESC LIMIT 1000)")
+            await db.commit()
+            return True
 
     async def is_tournament_banned(self, tournament_id: int, user_id: int) -> bool:
         async with self.connect() as db:
@@ -610,8 +633,25 @@ async def navigate_library_word(callback: CallbackQuery, db: Database):
     item=await db.adjacent_library_word(rid,-1 if action=="prev" else 1)
     if not item:
         await callback.answer("В библиотеке нет доступных слов.",show_alert=True); return
-    await db.set_round_word(rid,item["word"],item.get("aliases",[]))
-    await callback.answer(f"Новое слово: {item['word']}\\nТема: {item['category']}",show_alert=True)
+    changed = await db.set_library_round_word(
+        rid, item["word"], item["category"], item.get("aliases", [])
+    )
+    if not changed:
+        await callback.answer("Не удалось изменить слово: раунд уже начался.", show_alert=True)
+        return
+    await callback.answer(
+        f"📚 Тема: {item['category']}\\n🎯 Слово: {item['word']}",
+        show_alert=True,
+    )
+    try:
+        await callback.bot.send_message(
+            callback.from_user.id,
+            f"📚 Выбрана тема: <b>{item['category']}</b>\\n"
+            f"🎯 Секретное слово: <b>{item['word']}</b>",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
 '''
     p.write_text(s,encoding='utf-8')
 
