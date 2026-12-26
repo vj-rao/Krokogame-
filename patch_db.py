@@ -501,14 +501,18 @@ def patch_features(root):
             if not categories:
                 return None
 
-            current_category = (current["category"] or "").strip()
-            if not current_category:
-                cur = await db.execute(
-                    "SELECT category FROM words WHERE active=1 AND lower(word)=lower(?) LIMIT 1",
-                    (current["word"] or "",),
-                )
-                category_row = await cur.fetchone()
-                current_category = category_row["category"] if category_row else categories[0]
+            # Resolve the currently assigned library category from its actual word first.
+            # Legacy rounds receive a default category during migration, so their stored
+            # category may not match the word until the first navigation click.
+            cur = await db.execute(
+                "SELECT category FROM words WHERE active=1 AND lower(word)=lower(?) LIMIT 1",
+                (current["word"] or "",),
+            )
+            category_row = await cur.fetchone()
+            current_category = (
+                category_row["category"] if category_row
+                else ((current["category"] or "").strip() or categories[0])
+            )
 
             category_index = next(
                 (i for i, value in enumerate(categories)
