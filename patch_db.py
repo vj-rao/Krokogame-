@@ -1006,8 +1006,8 @@ async def reveal_round_word_popup(callback: CallbackQuery, db: Database):
     if not row or row.get("status") not in ("preparing", "active"):
         await callback.answer("Этот раунд уже завершён.", show_alert=True)
         return
-    if not await _round_operator(callback, row):
-        await callback.answer("Секретное слово доступно только ведущему или администратору чата.", show_alert=True)
+    if int(row["host_user_id"]) != callback.from_user.id:
+        await callback.answer("Секретное слово доступно только ведущему раунда.", show_alert=True)
         return
     category = row.get("category") or "Разное"
     await callback.answer(
@@ -1021,53 +1021,32 @@ async def host_question_helper(callback: CallbackQuery, db: Database):
     try:
         round_id = int(callback.data.split(":")[1])
     except (IndexError, ValueError):
-        await callback.answer("Не удалось определить раунд.", show_alert=True)
+        await callback.answer("Ошибка раунда.", show_alert=True)
         return
     row = await db.get_round(round_id)
     if not row or row.get("status") not in ("preparing", "active"):
-        await callback.answer("Этот раунд уже завершён.", show_alert=True)
+        await callback.answer("Раунд завершён.", show_alert=True)
         return
-    if not await _round_operator(callback, row):
-        await callback.answer("Подсказки доступны только ведущему или администратору чата.", show_alert=True)
+    if int(row["host_user_id"]) != callback.from_user.id:
+        await callback.answer("Подсказка доступна только ведущему раунда.", show_alert=True)
         return
     if not callback.message or callback.message.chat.type not in ("group", "supergroup"):
-        await callback.answer("Откройте помощник из сообщения в игровом чате.", show_alert=True)
+        await callback.answer("Открой кнопку в игровом чате.", show_alert=True)
         return
 
     item = await db.next_host_question(round_id)
     if not item:
-        await callback.answer("Для этого слова пока нет подсказки.", show_alert=True)
+        await callback.answer("Подсказки нет.", show_alert=True)
         return
 
-    import html as html_module
-    from app.keyboards import host_question_keyboard
-    if item["source"] == "curated":
-        title = "💡 <b>Вопрос для раунда</b>"
-        note = "Авторский вариант из библиотеки."
-    else:
-        title = "🧩 <b>Заготовка вопроса</b>"
-        note = "Добавьте конкретную особенность слова, не раскрывая ответ."
-    difficulty = {"easy": "лёгкий", "medium": "средний", "hard": "сложный"}.get(item.get("difficulty"), "средний")
-    public_text = (
-        f"{title}\\n"
-        f"📚 Тема: <b>{html_module.escape(item['category'])}</b>\\n"
-        f"🎚 Сложность: {difficulty}\\n\\n"
-        f"<b>Вопрос:</b>\\n{html_module.escape(item['question_text'])}\\n\\n"
-        f"<b>Подсказка:</b>\\n{html_module.escape(item.get('hint_text') or '')}\\n\\n"
-        f"<i>{note}</i>"
-    )
-    # Show the question and hint privately in Telegram's callback popup.
-    # Never publish the host-only helper text to the group or send a DM.
-    popup_text = (
-        f"{title}\\n"
-        f"📚 Тема: {html_module.escape(item['category'])}\\n"
-        f"🎯 Ответ ведущему: {html_module.escape(item['word'])}\\n"
-        f"🎚 Сложность: {difficulty}\\n\\n"
-        f"<b>Вопрос:</b>\\n{html_module.escape(item['question_text'])}\\n\\n"
-        f"<b>Подсказка:</b>\\n{html_module.escape(item.get('hint_text') or '')}\\n\\n"
-        f"<i>{note}</i>"
-    )
-    await callback.answer(popup_text, show_alert=True)
+    # Telegram callback alerts are limited to about 200 characters.
+    # Keep the popup short, plain-text and visible only to the round host.
+    question = str(item.get("question_text") or "Опиши слово, не называя его.")
+    hint = str(item.get("hint_text") or "")
+    answer = str(item.get("word") or "")
+    popup_text = f"Вопрос: {question[:95]}\\nПодсказка: {hint[:55]}\\nОтвет: {answer[:25]}"
+    await callback.answer(popup_text[:195], show_alert=True)
+
 '''
     p.write_text(s,encoding='utf-8')
 
