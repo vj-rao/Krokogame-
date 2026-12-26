@@ -472,13 +472,13 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
         if current["host_user_id"] != message.from_user.id:
             return
         settings = await db.get_chat(message.chat.id)
-        timeout = int(settings["answer_timeout_sec"] if settings else 60)
+        timeout = 180  # Fixed round duration: 3 minutes.
         aliases = json.loads(current.get("aliases_json") or "[]")
         activated = await db.activate_round(current["id"], message.text.strip(), aliases, timeout)
         if activated:
             await message.reply(
                 f"🎯 Вопрос ведущего принят! Раунд начался.\\n"
-                f"⏳ Время на ответ: {timeout} секунд. Пишите ответ отдельным сообщением."
+                "⏳ На ответ даётся 3 минуты. Пишите ответ отдельным сообщением."
             )
         else:
             await message.reply("Не удалось запустить раунд — попробуйте отправить вопрос ещё раз.")
