@@ -7,8 +7,9 @@
 - Один экземпляр бота (не запускайте два polling-инстанса с одним токеном)
 
 ## Запуск через Docker Compose
-1. Скопируйте репозиторий на сервер.
-2. Создайте рядом файл `.env`:
+1. Скачайте ZIP-артефакт **Krokogame-standalone-server** из последнего успешного запуска GitHub Actions (раздел Actions → Build standalone deployment package → Artifacts). Распакуйте его на сервер. Внутри находится папка `Krokogame` с Dockerfile, Compose-файлом и необходимыми исходными данными.
+   Альтернативно можно клонировать репозиторий напрямую.
+2. Создайте рядом с `compose.yaml` файл `.env`:
    ```env
    BOT_TOKEN=ВСТАВЬТЕ_СВОЙ_ТОКЕН
    DATABASE_PATH=/data/krokogame.sqlite3
@@ -17,6 +18,7 @@
 3. Создайте каталог данных: `mkdir -p data`
 4. Соберите и запустите: `docker compose up -d --build`
 5. Проверьте логи: `docker compose logs -f bot`
+6. Для проверки успешной сборки сверяйте SHA-256 архива с файлом `SHA256SUMS.txt`, который идёт рядом с ZIP-артефактом.
 
 ## Обновление
 - Сохраните резервную копию SQLite: `cp data/krokogame.sqlite3 data/krokogame.backup.sqlite3`
