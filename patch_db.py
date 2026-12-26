@@ -104,7 +104,7 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
         activated = await db.activate_round(current["id"], message.text.strip(), aliases, timeout)
         if activated:
             await message.reply(
-                f"🎯 Вопрос ведущего принят! Раунд начался.\n"
+                f"🎯 Вопрос ведущего принят! Раунд начался.\\n"
                 f"⏳ Время на ответ: {timeout} секунд. Пишите ответ отдельным сообщением."
             )
         else:
