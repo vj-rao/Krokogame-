@@ -17,7 +17,7 @@ RUN cat \
     && base64 -d /tmp/source.b64 > /tmp/source.zip \
     && python -c "import zipfile; zipfile.ZipFile('/tmp/source.zip').extractall('/tmp/source')" \
     && cp -a /tmp/source/kroko_shop/. /app/ \
-    && python -c 'from pathlib import Path; p=Path("/app/app/db.py"); s=p.read_text(); s=s.replace("from typing import Any", "from typing import Any\\nfrom contextlib import asynccontextmanager", 1); old="""    async def connect(self) -> aiosqlite.Connection:
+    && python -c 'from pathlib import Path; p=Path("/app/app/db.py"); s=p.read_text(); s=s.replace("from typing import Any", "from typing import Any"+chr(10)+"from contextlib import asynccontextmanager", 1); old="""    async def connect(self) -> aiosqlite.Connection:
         db = await aiosqlite.connect(self.path)
         db.row_factory = aiosqlite.Row
         await db.execute("PRAGMA foreign_keys = ON")
