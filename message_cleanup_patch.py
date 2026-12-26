@@ -86,7 +86,7 @@ def _host_identity_from_message(item):
     patterns = (
         re.compile(
             r"(?im)^\s*[^\w@]*(?:ведущий(?:\s+игры)?|ведущая(?:\s+игры)?|host)"
-            r"\s*[:：—–-]\s*(?P<identity>[^\r\n]+)\s*$"
+            r"\s*(?:[:：—–-]\s*|\s+)(?P<identity>[^\r\n]+)\s*$"
         ),
         re.compile(
             r"(?im)^\s*(?P<label>ведущий|ведущая|host)\s*\r?\n"
