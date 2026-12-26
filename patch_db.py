@@ -661,6 +661,16 @@ def patch_features(root):
     s = once(s, '            await db.executescript(SCHEMA)\n', '''            await db.executescript(SCHEMA)
             await db.execute("CREATE TABLE IF NOT EXISTS word_history (id INTEGER PRIMARY KEY AUTOINCREMENT, word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE, used_at REAL NOT NULL)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_word_history_recent ON word_history(id DESC)")
+            await db.execute("""CREATE TABLE IF NOT EXISTS round_word_navigation (
+                round_id INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                word TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'Разное',
+                aliases_json TEXT NOT NULL DEFAULT '[]',
+                PRIMARY KEY(round_id, position))""")
+            await db.execute("""CREATE TABLE IF NOT EXISTS round_word_navigation_state (
+                round_id INTEGER PRIMARY KEY REFERENCES rounds(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL DEFAULT 0)""")
             await db.execute("""CREATE TABLE IF NOT EXISTS tournament_bans (
                 tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
                 user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -711,39 +721,119 @@ def patch_features(root):
     methods = '''
 
     async def adjacent_library_word(self, round_id: int, direction: int) -> dict[str, Any] | None:
-        """Return the immediately adjacent active library word in stable library order."""
+        """Move within this round's word history.
+
+        Back restores the exact previous word. Forward replays an existing
+        forward-history entry, or advances one alphabetically ordered theme
+        and chooses a random word inside that theme.
+        """
         if direction not in (-1, 1):
             raise ValueError("direction must be -1 or 1")
+
         async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
             cur = await db.execute(
-                "SELECT word, status FROM rounds WHERE id=?", (round_id,)
+                "SELECT word,status,category,aliases_json FROM rounds WHERE id=?",
+                (round_id,),
             )
             current = await cur.fetchone()
             if not current or current["status"] != "preparing":
+                await db.rollback()
                 return None
 
-            # Navigate the actual word list (stable database ID order), not a
-            # random word from a randomly selected category. This makes Back
-            # return the exact preceding library entry and Next the following one.
             cur = await db.execute(
-                "SELECT * FROM words WHERE active=1 ORDER BY id ASC"
+                "SELECT position FROM round_word_navigation_state WHERE round_id=?",
+                (round_id,),
             )
-            library = await cur.fetchall()
-            if not library:
-                return None
+            state = await cur.fetchone()
 
-            current_key = (current["word"] or "").strip().casefold()
-            current_index = next(
-                (i for i, item in enumerate(library)
-                 if (item["word"] or "").strip().casefold() == current_key),
-                None,
-            )
-            if current_index is None:
-                target_index = 0 if direction == 1 else len(library) - 1
+            if not state:
+                # Store the originally assigned word as the first history item.
+                await db.execute(
+                    "INSERT OR IGNORE INTO round_word_navigation "
+                    "(round_id,position,word,category,aliases_json) VALUES(?,?,?,?,?)",
+                    (round_id, 0, current["word"],
+                     (current["category"] or "Разное"),
+                     current["aliases_json"] or "[]"),
+                )
+                await db.execute(
+                    "INSERT OR REPLACE INTO round_word_navigation_state(round_id,position) VALUES(?,0)",
+                    (round_id,),
+                )
+                position = 0
             else:
-                target_index = (current_index + direction) % len(library)
+                position = int(state["position"])
 
-            out = dict(library[target_index])
+            target_position = position + direction
+            cur = await db.execute(
+                "SELECT word,category,aliases_json FROM round_word_navigation "
+                "WHERE round_id=? AND position=?",
+                (round_id, target_position),
+            )
+            target = await cur.fetchone()
+
+            if direction == -1:
+                if not target:
+                    await db.rollback()
+                    return None
+            elif not target:
+                # No saved forward entry: select a random word from the next
+                # theme in stable alphabetical theme order.
+                cur = await db.execute(
+                    "SELECT category FROM words WHERE active=1 "
+                    "GROUP BY category ORDER BY category COLLATE NOCASE"
+                )
+                categories = [row["category"] for row in await cur.fetchall()]
+                if not categories:
+                    await db.rollback()
+                    return None
+
+                cur = await db.execute(
+                    "SELECT category FROM words WHERE active=1 AND lower(word)=lower(?) LIMIT 1",
+                    (current["word"] or "",),
+                )
+                current_word_row = await cur.fetchone()
+                current_category = (
+                    current_word_row["category"] if current_word_row
+                    else ((current["category"] or "").strip() or categories[0])
+                )
+                category_index = next(
+                    (i for i, value in enumerate(categories)
+                     if value.casefold() == current_category.casefold()),
+                    -1,
+                )
+                next_category = categories[(category_index + 1) % len(categories)]
+
+                cur = await db.execute(
+                    "SELECT word,category,aliases_json FROM words "
+                    "WHERE active=1 AND category=? ORDER BY RANDOM() LIMIT 1",
+                    (next_category,),
+                )
+                target = await cur.fetchone()
+                if not target:
+                    await db.rollback()
+                    return None
+
+                # The user moved back and then chose a new forward route:
+                # discard the old forward branch before recording the new word.
+                await db.execute(
+                    "DELETE FROM round_word_navigation WHERE round_id=? AND position>?",
+                    (round_id, position),
+                )
+                await db.execute(
+                    "INSERT INTO round_word_navigation "
+                    "(round_id,position,word,category,aliases_json) VALUES(?,?,?,?,?)",
+                    (round_id, target_position, target["word"],
+                     target["category"], target["aliases_json"] or "[]"),
+                )
+
+            await db.execute(
+                "UPDATE round_word_navigation_state SET position=? WHERE round_id=?",
+                (target_position, round_id),
+            )
+            await db.commit()
+
+            out = dict(target)
             out["aliases"] = json.loads(out.pop("aliases_json") or "[]")
             return out
 
