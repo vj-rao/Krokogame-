@@ -123,7 +123,8 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
     candidate_start = group_source.find('    if result == "candidate":')
     candidate_end = group_source.find('    if result == "won":', candidate_start)
     if candidate_start >= 0 and candidate_end > candidate_start:
-        group_source = group_source[:candidate_start] + '    if result == "candidate":\\n        return\\n\\n' + group_source[candidate_end:]
+        candidate_block = "    if result == \"candidate\":" + chr(10) + "        return" + chr(10) + chr(10)
+        group_source = group_source[:candidate_start] + candidate_block + group_source[candidate_end:]
 
     manual_marker = '@router.callback_query(F.data.startswith("manual:"))'
     if manual_marker in group_source:
