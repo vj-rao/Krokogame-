@@ -17,8 +17,9 @@ RUN cat \
     && base64 -d /tmp/source.b64 > /tmp/source.zip \
     && python -c "import zipfile; zipfile.ZipFile('/tmp/source.zip').extractall('/tmp/source')" \
     && cp -a /tmp/source/kroko_shop/. /app/ \
+    && python -c "from pathlib import Path; p=Path('/app/app/db.py'); s=p.read_text(); s=s.replace('async def connect(self) -> aiosqlite.Connection:', 'def connect(self) -> aiosqlite.Connection:').replace('db = await aiosqlite.connect(self.path)', 'db = aiosqlite.connect(self.path)').replace('async with await self.connect() as db:', 'async with self.connect() as db:'); p.write_text(s)" \
     && pip install --no-cache-dir -r /app/requirements.txt \
     && mkdir -p /data
 
-ENV DATABASE_PATH=/data/kroko_shop.sqlite3
+ENV DATABASE_PATH=/data/krokogame.sqlite3
 CMD ["python", "-m", "app.main"]
