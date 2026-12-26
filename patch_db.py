@@ -79,7 +79,7 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
     ])
 """)
     if additions:
-        keyboard_source += "\\n" + "\\n".join(additions)
+        keyboard_source += chr(10) + (chr(10) * 2).join(additions)
     if "def host_turn_keyboard(" not in keyboard_source or "def host_private_keyboard(" not in keyboard_source:
         raise RuntimeError("Required host keyboard functions are still missing")
     keyboard_path.write_text(keyboard_source, encoding="utf-8")
