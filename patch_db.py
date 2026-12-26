@@ -513,6 +513,9 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
         raise RuntimeError("Manual answer confirmation or dispute handler remains in group.py")
     if 'current["status"] == "preparing"' not in group_source:
         raise RuntimeError("Host question auto-start patch was not applied")
+    for index, line in enumerate(group_source.splitlines()):
+        if "word:show" in line or "send_message(" in line:
+            print(f"KROKOGAME DM-AUDIT group.py:{index+1}: " + " | ".join(group_source.splitlines()[max(0,index-2):index+6]))
     group_path.write_text(group_source, encoding="utf-8")
 
     game_path = root / "app" / "services" / "game.py"
@@ -520,6 +523,9 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
     game_source = game_source.replace("host_turn_keyboard, host_private_keyboard, dispute_keyboard, confirm_keyboard", "host_turn_keyboard, host_private_keyboard")
     game_source = game_source.replace('        parse_mode="HTML",\n        reply_markup=dispute_keyboard(round_id),\n', '        parse_mode="HTML",\n')
     game_source = game_source.replace("Придумайте вопрос, ответом на который будет это слово. ", "Напишите вопрос или первую подсказку прямо в игровом чате. ")
+    for index, line in enumerate(game_source.splitlines()):
+        if "send_message(" in line:
+            print(f"KROKOGAME DM-AUDIT game.py:{index+1}: " + " | ".join(game_source.splitlines()[max(0,index-2):index+7]))
     game_path.write_text(game_source, encoding="utf-8")
 
     keyboard_path = root / "app" / "keyboards.py"
@@ -889,7 +895,33 @@ def tournament_participants_keyboard(chat_id: int, tid: int, players: list[dict]
         return
     import time
 ''','join ban check')
+    # Remove any legacy show-word callback that sends the answer to a private chat.
+    for legacy_marker in ("word:show:", 'F.data.startswith("word:show")'):
+        while legacy_marker in s:
+            marker_at = s.find(legacy_marker)
+            starts = [s.rfind(token, 0, marker_at) for token in ("@router.callback_query", "@dp.callback_query")]
+            starts = [value for value in starts if value >= 0]
+            if not starts:
+                break
+            start_at = max(starts)
+            ends = [value for value in (s.find("\\n@router.", marker_at), s.find("\\n@dp.", marker_at)) if value >= 0]
+            end_at = min(ends) if ends else len(s)
+            s = s[:start_at] + s[end_at:]
+
     s += '''
+
+async def _round_operator(callback: CallbackQuery, row: dict) -> bool:
+    if int(row["host_user_id"]) == callback.from_user.id:
+        return True
+    chat_id = callback.message.chat.id if callback.message else row.get("chat_id")
+    if not chat_id:
+        return False
+    try:
+        member = await callback.bot.get_chat_member(chat_id, callback.from_user.id)
+        return member.status in ("administrator", "creator")
+    except Exception:
+        return False
+
 
 @router.callback_query(F.data.regexp(r"^word:(prev|next):\\d+$"))
 async def navigate_library_word(callback: CallbackQuery, db: Database):
@@ -897,8 +929,8 @@ async def navigate_library_word(callback: CallbackQuery, db: Database):
     row=await db.get_round(rid)
     if not row or row["status"]!="preparing":
         await callback.answer("Выбор слов доступен только до начала вопроса.",show_alert=True); return
-    if row["host_user_id"]!=callback.from_user.id:
-        await callback.answer("Менять секретное слово может только ведущий этого раунда.",show_alert=True); return
+    if not await _round_operator(callback, row):
+        await callback.answer("Менять секретное слово может только ведущий или администратор чата.",show_alert=True); return
     item=await db.adjacent_library_word(rid,-1 if action=="prev" else 1)
     if not item:
         await callback.answer("В библиотеке нет доступных слов.",show_alert=True); return
@@ -912,17 +944,28 @@ async def navigate_library_word(callback: CallbackQuery, db: Database):
         f"📚 Тема: {item['category']}\\n🎯 Слово: {item['word']}",
         show_alert=True,
     )
+
+
+@router.callback_query(F.data.regexp(r"^word:show:\\d+$"))
+async def reveal_round_word_popup(callback: CallbackQuery, db: Database):
     try:
-        await callback.bot.send_message(
-            callback.from_user.id,
-            f"📚 Выбрана тема: <b>{item['category']}</b>\\n"
-            f"🎯 Секретное слово: <b>{item['word']}</b>",
-            parse_mode="HTML",
-        )
-    except Exception:
-        pass
-'''
-    s += '''
+        round_id = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        await callback.answer("Не удалось определить раунд.", show_alert=True)
+        return
+    row = await db.get_round(round_id)
+    if not row or row.get("status") not in ("preparing", "active"):
+        await callback.answer("Этот раунд уже завершён.", show_alert=True)
+        return
+    if not await _round_operator(callback, row):
+        await callback.answer("Секретное слово доступно только ведущему или администратору чата.", show_alert=True)
+        return
+    category = row.get("category") or "Разное"
+    await callback.answer(
+        f"📚 Тема: {category}\\n🎯 Секретное слово: {row['word']}",
+        show_alert=True,
+    )
+
 
 @router.callback_query(F.data.regexp(r"^hostq:\\d+$"))
 async def host_question_helper(callback: CallbackQuery, db: Database):
@@ -935,8 +978,11 @@ async def host_question_helper(callback: CallbackQuery, db: Database):
     if not row or row.get("status") not in ("preparing", "active"):
         await callback.answer("Этот раунд уже завершён.", show_alert=True)
         return
-    if int(row["host_user_id"]) != callback.from_user.id:
-        await callback.answer("Подсказки доступны только ведущему этого раунда.", show_alert=True)
+    if not await _round_operator(callback, row):
+        await callback.answer("Подсказки доступны только ведущему или администратору чата.", show_alert=True)
+        return
+    if not callback.message or callback.message.chat.type not in ("group", "supergroup"):
+        await callback.answer("Откройте помощник из сообщения в игровом чате.", show_alert=True)
         return
 
     item = await db.next_host_question(round_id)
@@ -947,31 +993,26 @@ async def host_question_helper(callback: CallbackQuery, db: Database):
     import html as html_module
     from app.keyboards import host_question_keyboard
     if item["source"] == "curated":
-        title = "💡 <b>Готовый вопрос из библиотеки</b>"
-        note = "Можно скопировать и отправить в игровой чат."
+        title = "💡 <b>Вопрос для раунда</b>"
+        note = "Авторский вариант из библиотеки."
     else:
-        title = "🧩 <b>Заготовка для вопроса</b>"
-        note = "Это не готовая загадка: добавьте конкретную особенность слова, не называя ответ."
+        title = "🧩 <b>Заготовка вопроса</b>"
+        note = "Добавьте конкретную особенность слова, не раскрывая ответ."
     difficulty = {"easy": "лёгкий", "medium": "средний", "hard": "сложный"}.get(item.get("difficulty"), "средний")
-    text = (
+    public_text = (
         f"{title}\\n"
         f"📚 Тема: <b>{html_module.escape(item['category'])}</b>\\n"
-        f"🎯 Секретное слово: <b>{html_module.escape(item['word'])}</b>\\n"
         f"🎚 Сложность: {difficulty}\\n\\n"
         f"<b>Вопрос:</b>\\n{html_module.escape(item['question_text'])}\\n\\n"
-        f"<b>Подсказка ведущему:</b>\\n{html_module.escape(item.get('hint_text') or '')}\\n\\n"
+        f"<b>Подсказка:</b>\\n{html_module.escape(item.get('hint_text') or '')}\\n\\n"
         f"<i>{note}</i>"
     )
-    try:
-        await callback.bot.send_message(
-            callback.from_user.id,
-            text,
-            parse_mode="HTML",
-            reply_markup=host_question_keyboard(round_id),
-        )
-        await callback.answer("Вопрос отправлен вам в личные сообщения.")
-    except Exception:
-        await callback.answer("Не удалось отправить сообщение. Откройте личный чат с ботом и нажмите ещё раз.", show_alert=True)
+    await callback.message.answer(
+        public_text,
+        parse_mode="HTML",
+        reply_markup=host_question_keyboard(round_id),
+    )
+    await callback.answer("Вопрос и подсказка опубликованы в игровом чате.")
 '''
     p.write_text(s,encoding='utf-8')
 
