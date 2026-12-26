@@ -483,17 +483,57 @@ def patch_features(root):
     methods = '''
 
     async def adjacent_library_word(self, round_id: int, direction: int) -> dict[str, Any] | None:
-        if direction not in (-1, 1): raise ValueError("direction must be -1 or 1")
+        if direction not in (-1, 1):
+            raise ValueError("direction must be -1 or 1")
         async with self.connect() as db:
-            cur = await db.execute("SELECT word,status FROM rounds WHERE id=?", (round_id,))
-            r = await cur.fetchone()
-            if not r or r["status"] != "preparing": return None
-            cur = await db.execute("SELECT * FROM words WHERE active=1 ORDER BY category COLLATE NOCASE,word COLLATE NOCASE,id")
-            rows = await cur.fetchall()
-            if not rows: return None
-            key = (r["word"] or "").strip().casefold()
-            i = next((i for i,x in enumerate(rows) if x["word"].strip().casefold()==key), -1 if direction==1 else 0)
-            out = dict(rows[(i+direction) % len(rows)])
+            cur = await db.execute(
+                "SELECT word,status,category FROM rounds WHERE id=?", (round_id,)
+            )
+            current = await cur.fetchone()
+            if not current or current["status"] != "preparing":
+                return None
+
+            cur = await db.execute(
+                "SELECT DISTINCT category FROM words WHERE active=1 "
+                "ORDER BY category COLLATE NOCASE"
+            )
+            categories = [row["category"] for row in await cur.fetchall()]
+            if not categories:
+                return None
+
+            current_category = (current["category"] or "").strip()
+            if not current_category:
+                cur = await db.execute(
+                    "SELECT category FROM words WHERE active=1 AND lower(word)=lower(?) LIMIT 1",
+                    (current["word"] or "",),
+                )
+                category_row = await cur.fetchone()
+                current_category = category_row["category"] if category_row else categories[0]
+
+            category_index = next(
+                (i for i, value in enumerate(categories)
+                 if value.casefold() == current_category.casefold()),
+                -1 if direction == 1 else 0,
+            )
+            next_category = categories[(category_index + direction) % len(categories)]
+
+            cur = await db.execute(
+                "SELECT * FROM words WHERE active=1 AND category=? "
+                "AND id NOT IN (SELECT word_id FROM word_history ORDER BY id DESC LIMIT 60) "
+                "ORDER BY RANDOM() LIMIT 1",
+                (next_category,),
+            )
+            row = await cur.fetchone()
+            if not row:
+                cur = await db.execute(
+                    "SELECT * FROM words WHERE active=1 AND category=? ORDER BY RANDOM() LIMIT 1",
+                    (next_category,),
+                )
+                row = await cur.fetchone()
+            if not row:
+                return None
+
+            out = dict(row)
             out["aliases"] = json.loads(out.pop("aliases_json") or "[]")
             return out
 
