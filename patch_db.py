@@ -1056,12 +1056,18 @@ async def host_question_helper(callback: CallbackQuery, db: Database):
         f"<b>Подсказка:</b>\\n{html_module.escape(item.get('hint_text') or '')}\\n\\n"
         f"<i>{note}</i>"
     )
-    await callback.message.answer(
-        public_text,
-        parse_mode="HTML",
-        reply_markup=host_question_keyboard(round_id),
+    # Show the question and hint privately in Telegram's callback popup.
+    # Never publish the host-only helper text to the group or send a DM.
+    popup_text = (
+        f"{title}\\n"
+        f"📚 Тема: {html_module.escape(item['category'])}\\n"
+        f"🎯 Ответ ведущему: {html_module.escape(item['word'])}\\n"
+        f"🎚 Сложность: {difficulty}\\n\\n"
+        f"<b>Вопрос:</b>\\n{html_module.escape(item['question_text'])}\\n\\n"
+        f"<b>Подсказка:</b>\\n{html_module.escape(item.get('hint_text') or '')}\\n\\n"
+        f"<i>{note}</i>"
     )
-    await callback.answer("Вопрос и подсказка опубликованы в игровом чате.")
+    await callback.answer(popup_text, show_alert=True)
 '''
     p.write_text(s,encoding='utf-8')
 
