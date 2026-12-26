@@ -42,6 +42,13 @@ def patch_database(root: Path) -> None:
         raise RuntimeError("Old awaited connection calls remain in app/db.py")
     if "async def connect(self)" not in source or "@asynccontextmanager" not in source:
         raise RuntimeError("SQLite context-manager patch was not applied")
+    bad_seed_bindings = "(word, category, difficulty, json.dumps(aliases, ensure_ascii=False), word, category),"
+    good_seed_bindings = "(word, category, difficulty, json.dumps(aliases, ensure_ascii=False), word),"
+    if bad_seed_bindings in source:
+        source = source.replace(bad_seed_bindings, good_seed_bindings, 1)
+    elif good_seed_bindings not in source:
+        raise RuntimeError("Unexpected word-seed SQL bindings; refusing unsafe patch")
+
     db_path.write_text(source, encoding="utf-8")
 
     test_path = root / "tests" / "test_database.py"
