@@ -105,13 +105,13 @@ def patch_database(root: Path) -> None:
             ]
             if stale_phrase_ids:
                 await db.executemany("DELETE FROM words WHERE id=?", stale_phrase_ids)
+            await db.execute("UPDATE words SET category='Спорт' WHERE category='Спорт и игры'")
             count_cur = await db.execute("SELECT COUNT(*) FROM words WHERE active=1")
             word_count = int((await count_cur.fetchone())[0])
             category_cur = await db.execute(
                 "SELECT COUNT(DISTINCT category) FROM words WHERE active=1"
             )
             category_count = int((await category_cur.fetchone())[0])
-            await db.execute("UPDATE words SET category='Спорт' WHERE category='Спорт и игры'")
             logging.info(
                 "Krokogame word bank ready: %s active words in %s categories",
                 word_count, category_count
