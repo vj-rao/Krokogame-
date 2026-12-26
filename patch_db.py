@@ -435,7 +435,258 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
         test_path.write_text(test_source, encoding="utf-8")
 
 
+
+def once(s, old, new, label):
+    if s.count(old) != 1:
+        raise RuntimeError(f"{label}: expected one match, got {s.count(old)}")
+    return s.replace(old, new, 1)
+
+def patch_features(root):
+    p = root/'app/db.py'; s = p.read_text(encoding='utf-8')
+    s = once(s, '            await db.executescript(SCHEMA)\n', '''            await db.executescript(SCHEMA)
+            await db.execute("CREATE TABLE IF NOT EXISTS word_history (id INTEGER PRIMARY KEY AUTOINCREMENT, word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE, used_at REAL NOT NULL)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_word_history_recent ON word_history(id DESC)")
+            await db.execute("""CREATE TABLE IF NOT EXISTS tournament_bans (
+                tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                banned_by INTEGER NOT NULL, banned_at REAL NOT NULL,
+                PRIMARY KEY(tournament_id,user_id))""")
+''', 'db migrations')
+    s = once(s, '''            await db.execute("UPDATE rounds SET word=?,answer=?,aliases_json=? WHERE id=? AND status='preparing'",
+                             (word, word, json.dumps(aliases or [], ensure_ascii=False), round_id))
+            await db.commit()
+''', '''            await db.execute("UPDATE rounds SET word=?,answer=?,aliases_json=? WHERE id=? AND status='preparing'",
+                             (word, word, json.dumps(aliases or [], ensure_ascii=False), round_id))
+            cur = await db.execute("SELECT id FROM words WHERE active=1 AND lower(word)=lower(?) LIMIT 1", (word,))
+            word_row = await cur.fetchone()
+            if word_row:
+                await db.execute("DELETE FROM word_history WHERE word_id=?", (word_row["id"],))
+                await db.execute("INSERT INTO word_history(word_id,used_at) VALUES(?,?)", (word_row["id"], time.time()))
+                await db.execute("DELETE FROM word_history WHERE id NOT IN (SELECT id FROM word_history ORDER BY id DESC LIMIT 1000)")
+            await db.commit()
+''', 'word history update')
+    s = once(s, '''            tournament = await cur.fetchone()
+            # A late answer after the tournament deadline only affects the permanent chat rating.
+            if tournament:
+''', '''            tournament = await cur.fetchone()
+            if tournament:
+                ban_cur = await db.execute("SELECT 1 FROM tournament_bans WHERE tournament_id=? AND user_id=?", (tid, user_id))
+                if await ban_cur.fetchone():
+                    tournament = None
+            # A late answer after the tournament deadline only affects the permanent chat rating.
+            if tournament:
+''', 'tournament ban scoring')
+    methods = '''
+
+    async def adjacent_library_word(self, round_id: int, direction: int) -> dict[str, Any] | None:
+        if direction not in (-1, 1): raise ValueError("direction must be -1 or 1")
+        async with self.connect() as db:
+            cur = await db.execute("SELECT word,status FROM rounds WHERE id=?", (round_id,))
+            r = await cur.fetchone()
+            if not r or r["status"] != "preparing": return None
+            cur = await db.execute("SELECT * FROM words WHERE active=1 ORDER BY category COLLATE NOCASE,word COLLATE NOCASE,id")
+            rows = await cur.fetchall()
+            if not rows: return None
+            key = (r["word"] or "").strip().casefold()
+            i = next((i for i,x in enumerate(rows) if x["word"].strip().casefold()==key), -1 if direction==1 else 0)
+            out = dict(rows[(i+direction) % len(rows)])
+            out["aliases"] = json.loads(out.pop("aliases_json") or "[]")
+            return out
+
+    async def is_tournament_banned(self, tournament_id: int, user_id: int) -> bool:
+        async with self.connect() as db:
+            cur = await db.execute("SELECT 1 FROM tournament_bans WHERE tournament_id=? AND user_id=?", (tournament_id,user_id))
+            return bool(await cur.fetchone())
+
+    async def tournament_participants(self, tournament_id: int) -> list[dict[str, Any]]:
+        async with self.connect() as db:
+            cur = await db.execute(
+                "SELECT u.user_id,u.full_name,u.username,COALESCE(s.points,0) points,CASE WHEN b.user_id IS NULL THEN 0 ELSE 1 END is_banned "
+                "FROM (SELECT user_id FROM tournament_participants WHERE tournament_id=? UNION SELECT user_id FROM tournament_bans WHERE tournament_id=?) p "
+                "JOIN users u ON u.user_id=p.user_id LEFT JOIN tournament_scores s ON s.tournament_id=? AND s.user_id=u.user_id "
+                "LEFT JOIN tournament_bans b ON b.tournament_id=? AND b.user_id=u.user_id ORDER BY is_banned DESC,u.full_name COLLATE NOCASE",
+                (tournament_id,)*4)
+            return [dict(r) for r in await cur.fetchall()]
+
+    async def toggle_tournament_ban(self, tournament_id: int, chat_id: int, user_id: int, admin_id: int) -> bool | None:
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            cur = await db.execute("SELECT id FROM tournaments WHERE id=? AND chat_id=? AND status IN ('scheduled','registration','active')", (tournament_id,chat_id))
+            if not await cur.fetchone(): await db.rollback(); return None
+            cur = await db.execute("SELECT 1 FROM tournament_bans WHERE tournament_id=? AND user_id=?", (tournament_id,user_id))
+            if await cur.fetchone():
+                await db.execute("DELETE FROM tournament_bans WHERE tournament_id=? AND user_id=?", (tournament_id,user_id)); banned=False
+            else:
+                await db.execute("INSERT INTO tournament_bans(tournament_id,user_id,banned_by,banned_at) VALUES(?,?,?,?)", (tournament_id,user_id,admin_id,time.time()))
+                await db.execute("DELETE FROM tournament_scores WHERE tournament_id=? AND user_id=?", (tournament_id,user_id))
+                await db.execute("DELETE FROM tournament_participants WHERE tournament_id=? AND user_id=?", (tournament_id,user_id)); banned=True
+            await db.commit(); return banned
+
+    async def cancel_tournament(self, tournament_id: int, chat_id: int) -> dict[str, Any] | None:
+        async with self.connect() as db:
+            cur = await db.execute("SELECT * FROM tournaments WHERE id=? AND chat_id=? AND status IN ('scheduled','registration','active')", (tournament_id,chat_id))
+            row = await cur.fetchone()
+            if not row: return None
+            await db.execute("UPDATE tournaments SET status='cancelled' WHERE id=?", (tournament_id,))
+            await db.commit(); return dict(row)
+'''
+    if 'async def adjacent_library_word' not in s: s = s.rstrip()+methods+'\n'
+    p.write_text(s,encoding='utf-8')
+
+    p = root/'app/keyboards.py'; s = p.read_text(encoding='utf-8')
+    s += '''
+
+
+def host_turn_keyboard_with_library(bot_username: str, round_id: int) -> InlineKeyboardMarkup:
+    url = f"https://t.me/{bot_username}"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👁 Показать слово (только ведущему)", callback_data=f"word:show:{round_id}")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"word:prev:{round_id}"), InlineKeyboardButton(text="Вперёд ➡️", callback_data=f"word:next:{round_id}")],
+        [InlineKeyboardButton(text="✍️ Заменить слово", url=f"{url}?start=custom_{round_id}")]])
+
+
+def host_private_keyboard_with_library(bot_username: str, round_id: int) -> InlineKeyboardMarkup:
+    url = f"https://t.me/{bot_username}"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"word:prev:{round_id}"), InlineKeyboardButton(text="Вперёд ➡️", callback_data=f"word:next:{round_id}")],
+        [InlineKeyboardButton(text="✍️ Заменить слово", url=f"{url}?start=custom_{round_id}")]])
+
+
+def tournament_current_keyboard(chat_id: int, tid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👥 Участники и баны", callback_data=f"tplayers:{chat_id}:{tid}:0")],
+        [InlineKeyboardButton(text="🛑 Отменить турнир", callback_data=f"tcancelask:{chat_id}:{tid}")]])
+
+
+def tournament_cancel_confirm_keyboard(chat_id: int, tid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Да, отменить", callback_data=f"tcancelyes:{chat_id}:{tid}")],
+        [InlineKeyboardButton(text="↩️ Не отменять", callback_data=f"tournament:current:{chat_id}")]])
+
+
+def tournament_participants_keyboard(chat_id: int, tid: int, players: list[dict], offset: int=0) -> InlineKeyboardMarkup:
+    rows=[]; page=players[offset:offset+20]
+    for u in page:
+        name=(u.get("full_name") or u.get("username") or str(u["user_id"]))[:22]
+        label="✅ Разбанить" if u["is_banned"] else "🚫 Забанить"
+        rows.append([InlineKeyboardButton(text=f"{label}: {name}", callback_data=f"tban:{chat_id}:{tid}:{u['user_id']}:{offset}")])
+    nav=[]
+    if offset: nav.append(InlineKeyboardButton(text="⬅️ Назад",callback_data=f"tplayers:{chat_id}:{tid}:{max(0,offset-20)}"))
+    if offset+20<len(players): nav.append(InlineKeyboardButton(text="Далее ➡️",callback_data=f"tplayers:{chat_id}:{tid}:{offset+20}"))
+    if nav: rows.append(nav)
+    rows.append([InlineKeyboardButton(text="↻ Обновить",callback_data=f"tplayers:{chat_id}:{tid}:{offset}")])
+    rows.append([InlineKeyboardButton(text="↩️ К турниру",callback_data=f"tournament:current:{chat_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+'''
+    p.write_text(s,encoding='utf-8')
+
+    p = root/'app/services/game.py'; s=p.read_text(encoding='utf-8')
+    s=once(s,'from app.keyboards import host_turn_keyboard, host_private_keyboard','from app.keyboards import host_turn_keyboard_with_library as host_turn_keyboard, host_private_keyboard_with_library as host_private_keyboard','game keyboard imports')
+    p.write_text(s,encoding='utf-8')
+
+    p = root/'app/handlers/group.py'; s=p.read_text(encoding='utf-8')
+    s=once(s,'''    if not tournament:
+        await message.answer("Сейчас нет открытого или запланированного турнира.")
+        return
+    import time
+''','''    if not tournament:
+        await message.answer("Сейчас нет открытого или запланированного турнира.")
+        return
+    if await db.is_tournament_banned(tournament["id"], message.from_user.id):
+        await message.answer("⛔ Вы не можете участвовать в этом турнире: администратор установил турнирный бан.")
+        return
+    import time
+''','join ban check')
+    s += '''
+
+@router.callback_query(F.data.regexp(r"^word:(prev|next):\\d+$"))
+async def navigate_library_word(callback: CallbackQuery, db: Database):
+    action, rid = callback.data.split(":")[1:]; rid=int(rid)
+    row=await db.get_round(rid)
+    if not row or row["status"]!="preparing":
+        await callback.answer("Выбор слов доступен только до начала вопроса.",show_alert=True); return
+    if row["host_user_id"]!=callback.from_user.id:
+        await callback.answer("Менять секретное слово может только ведущий этого раунда.",show_alert=True); return
+    item=await db.adjacent_library_word(rid,-1 if action=="prev" else 1)
+    if not item:
+        await callback.answer("В библиотеке нет доступных слов.",show_alert=True); return
+    await db.set_round_word(rid,item["word"],item.get("aliases",[]))
+    await callback.answer(f"Новое слово: {item['word']}\\nТема: {item['category']}",show_alert=True)
+'''
+    p.write_text(s,encoding='utf-8')
+
+    p = root/'app/handlers/private.py'; s=p.read_text(encoding='utf-8')
+    a=s.index('async def tournament_current('); b=s.find('\n\n@router.',a); block=s[a:b]
+    block=once(block,'    await callback.message.answer(text, parse_mode="HTML")','''    if row:
+        from app.keyboards import tournament_current_keyboard
+        await callback.message.answer(text,parse_mode="HTML",reply_markup=tournament_current_keyboard(chat_id,row["id"]))
+    else:
+        await callback.message.answer(text,parse_mode="HTML")''','current tournament keyboard')
+    s=s[:a]+block+s[b:]
+    s += '''
+
+async def _show_tournament_players(callback,db,chat_id,tid,offset=0):
+    row=await db.current_tournament(chat_id)
+    if not row or int(row["id"])!=tid:
+        await callback.answer("Этот турнир уже завершён или отменён.",show_alert=True); return False
+    players=await db.tournament_participants(tid)
+    from app.keyboards import tournament_participants_keyboard
+    page=players[offset:offset+20]; total=max(1,(len(players)+19)//20)
+    lines=[f"👥 <b>Участники турнира «{html.escape(row['title'])}»</b>",f"Страница {offset//20+1}/{total}. Всего: {len(players)}","Нажмите игрока, чтобы выдать или снять бан."]
+    for u in page:
+        name=u.get("full_name") or u.get("username") or str(u["user_id"]); status="⛔ БАН" if u["is_banned"] else f"🏅 {u['points']} очк."
+        lines.append(f"• {html.escape(name)} — {status}")
+    if not players: lines.append("Пока никто не зарегистрировался и не набрал очки.")
+    await callback.message.edit_text("\\n".join(lines),parse_mode="HTML",reply_markup=tournament_participants_keyboard(chat_id,tid,players,offset))
+    return True
+
+@router.callback_query(F.data.regexp(r"^tplayers:-?\\d+:\\d+:\\d+$"))
+async def tournament_players_callback(callback: CallbackQuery,db:Database,bot:Bot):
+    _,c,t,o=callback.data.split(":"); c,t,o=map(int,(c,t,o))
+    if not await is_chat_admin(bot,c,callback.from_user.id):
+        await callback.answer("Управлять участниками может только администратор чата.",show_alert=True); return
+    if await _show_tournament_players(callback,db,c,t,o): await callback.answer()
+
+@router.callback_query(F.data.regexp(r"^tban:-?\\d+:\\d+:\\d+:\\d+$"))
+async def tournament_ban_callback(callback: CallbackQuery,db:Database,bot:Bot):
+    _,c,t,u,o=callback.data.split(":"); c,t,u,o=map(int,(c,t,u,o))
+    if not await is_chat_admin(bot,c,callback.from_user.id):
+        await callback.answer("Выдавать турнирный бан может только администратор чата.",show_alert=True); return
+    state=await db.toggle_tournament_ban(t,c,u,callback.from_user.id)
+    if state is None: await callback.answer("Турнир уже не активен.",show_alert=True); return
+    await db.audit(c,callback.from_user.id,"tournament_ban" if state else "tournament_unban",{"tournament_id":t,"user_id":u})
+    if not await _show_tournament_players(callback,db,c,t,o): return
+    await callback.answer("Участник забанен только в этом турнире." if state else "Турнирный бан снят.",show_alert=True)
+
+@router.callback_query(F.data.regexp(r"^tcancelask:-?\\d+:\\d+$"))
+async def tournament_cancel_ask(callback:CallbackQuery,db:Database,bot:Bot):
+    _,c,t=callback.data.split(":"); c,t=int(c),int(t)
+    if not await is_chat_admin(bot,c,callback.from_user.id):
+        await callback.answer("Отменять турнир может только администратор чата.",show_alert=True); return
+    row=await db.current_tournament(c)
+    if not row or int(row["id"])!=t: await callback.answer("Этот турнир уже не активен.",show_alert=True); return
+    from app.keyboards import tournament_cancel_confirm_keyboard
+    await callback.message.answer(f"⚠️ Отменить турнир «{html.escape(row['title'])}»?\\n\\nИстория и общий рейтинг сохранятся. Турнирные очки больше начисляться не будут.",parse_mode="HTML",reply_markup=tournament_cancel_confirm_keyboard(c,t))
+    await callback.answer()
+
+@router.callback_query(F.data.regexp(r"^tcancelyes:-?\\d+:\\d+$"))
+async def tournament_cancel_confirm(callback:CallbackQuery,db:Database,bot:Bot):
+    _,c,t=callback.data.split(":"); c,t=int(c),int(t)
+    if not await is_chat_admin(bot,c,callback.from_user.id):
+        await callback.answer("Отменять турнир может только администратор чата.",show_alert=True); return
+    row=await db.cancel_tournament(t,c)
+    if not row: await callback.answer("Турнир уже отменён или завершён.",show_alert=True); return
+    await db.audit(c,callback.from_user.id,"cancel_tournament",{"tournament_id":t})
+    await callback.message.edit_text(f"🛑 Турнир «{html.escape(row['title'])}» отменён администратором.\\nИстория турнира и общий рейтинг игроков сохранены.")
+    try: await bot.send_message(c,f"🛑 Турнир «{html.escape(row['title'])}» отменён администратором чата.")
+    except Exception: pass
+    await callback.answer("Турнир отменён.",show_alert=True)
+'''
+    p.write_text(s,encoding='utf-8')
+
+
 if __name__ == "__main__":
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/app")
     patch_database(target)
-    print(f"SQLite connection patch applied in {target}")
+    patch_features(target)
+    print(f"SQLite and game features patches applied in {target}")
