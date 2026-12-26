@@ -852,7 +852,7 @@ async def navigate_library_word(callback: CallbackQuery, db: Database):
         )
     except Exception:
         pass
-
+'''
     s += '''
 
 @router.callback_query(F.data.regexp(r"^hostq:\\d+$"))
