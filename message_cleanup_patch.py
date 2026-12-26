@@ -80,6 +80,21 @@ def _schedule_from_result(bot, method, result):
         chat = getattr(item, "chat", None)
         chat_id = getattr(chat, "id", None) if chat is not None else target_chat_id
 
+        # Preserve the special bot post for the host/leader in the group.
+        # Match both visible text and media captions; other bot posts remain
+        # ephemeral. The host's private secret-word DM is also preserved below.
+        visible_text = " ".join(
+            str(getattr(item, field, "") or "")
+            for field in ("text", "caption")
+        ).casefold()
+        host_markers = ("ведущий", "ведущая", "слово ведущего", "host message")
+        if any(marker in visible_text for marker in host_markers):
+            log.info(
+                "Preserving host/leader message %s/%s from auto-delete",
+                chat_id, message_id,
+            )
+            continue
+
         if chat is not None:
             # Keep private messages, especially the host's secret-word message.
             # Only group/supergroup messages are ephemeral.
