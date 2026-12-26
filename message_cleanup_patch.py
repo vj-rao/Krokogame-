@@ -67,6 +67,8 @@ async def _delete_later(bot, chat_id, message_id, delay):
 def _schedule_from_result(bot, method, result):
     """Handle Message, MessageId, media groups and copy/forward responses."""
     method_name = str(_api_method_name(method)).lower()
+    if not method_name.startswith(("send", "copy", "forward", "edit")):
+        return
     target_chat_id = _target_chat_id(method)
     items = result if isinstance(result, (list, tuple)) else [result]
 
