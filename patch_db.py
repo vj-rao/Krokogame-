@@ -90,9 +90,9 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
     # host posts the question/hint in the group, and every correct guess = 1 point.
     group_path = root / "app" / "handlers" / "group.py"
     group_source = group_path.read_text(encoding="utf-8")
-    group_source = group_source.replace("from app.keyboards import confirm_keyboard\\n", "")
+    group_source = group_source.replace("from app.keyboards import confirm_keyboard\n", "")
     group_source = group_source.replace(
-        '    if not current or current["status"] != "active":\\n        return\\n',
+        '    if not current or current["status"] != "active":\n        return\n',
         '''    if not current:
         return
     if current["status"] == "preparing":
@@ -104,7 +104,7 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
         activated = await db.activate_round(current["id"], message.text.strip(), aliases, timeout)
         if activated:
             await message.reply(
-                f"🎯 Вопрос ведущего принят! Раунд начался.\\n"
+                f"🎯 Вопрос ведущего принят! Раунд начался.\n"
                 f"⏳ Время на ответ: {timeout} секунд. Пишите ответ отдельным сообщением."
             )
         else:
@@ -114,33 +114,33 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
         return
 ''', 1)
     group_source = group_source.replace(
-        '    manual_mode = bool(settings and settings["answer_mode"] == "host")\\n',
-        '    manual_mode = False\\n', 1)
+        '    manual_mode = bool(settings and settings["answer_mode"] == "host")\n',
+        '    manual_mode = False\n', 1)
     group_source = group_source.replace(
-        '    if result == "candidate":\\n        try:\\n            await bot.send_message(\\n                current["host_user_id"],\\n                f"🔎 Проверка ответа в раунде #{current[\'id\']}\\nИгрок: {html.escape(message.from_user.full_name)}\\nОтвет: {html.escape(message.text)}",\\n                reply_markup=confirm_keyboard("manual", current["id"], message.from_user.id),\\n            )\\n        except Exception:\\n            await message.answer("Ведущий должен открыть личные сообщения с ботом, чтобы подтвердить ответ.")\\n        return\\n',
-        '    if result == "candidate":\\n        return\\n', 1)
+        '    if result == "candidate":\n        try:\n            await bot.send_message(\n                current["host_user_id"],\n                f"🔎 Проверка ответа в раунде #{current[\'id\']}\nИгрок: {html.escape(message.from_user.full_name)}\nОтвет: {html.escape(message.text)}",\n                reply_markup=confirm_keyboard("manual", current["id"], message.from_user.id),\n            )\n        except Exception:\n            await message.answer("Ведущий должен открыть личные сообщения с ботом, чтобы подтвердить ответ.")\n        return\n',
+        '    if result == "candidate":\n        return\n', 1)
     import re
-    group_source = re.sub(r"\\n@router.callback_query\\(F\\.data\\.startswith\\(\\\"manual:\\\"\\)\\).*?(?=\\n@router.callback_query|\\n$)", "\\n", group_source, flags=re.S)
-    group_source = re.sub(r"\\n@router.callback_query\\(F\\.data\\.regexp\\(r\\\"\\^dispute:\\\\d\\+\\$\\\"\\)\\)\\nasync def dispute_callback.*?(?=\\n?$)", "\\n", group_source, flags=re.S)
+    group_source = re.sub(r"\n@router.callback_query\\(F\\.data\\.startswith\\(\\\"manual:\\\"\\)\\).*?(?=\n@router.callback_query|\n$)", "\n", group_source, flags=re.S)
+    group_source = re.sub(r"\n@router.callback_query\\(F\\.data\\.regexp\\(r\\\"\\^dispute:\\\\d\\+\\$\\\"\\)\\)\nasync def dispute_callback.*?(?=\n?$)", "\n", group_source, flags=re.S)
     group_path.write_text(group_source, encoding="utf-8")
 
     game_path = root / "app" / "services" / "game.py"
     game_source = game_path.read_text(encoding="utf-8")
     game_source = game_source.replace("host_turn_keyboard, host_private_keyboard, dispute_keyboard, confirm_keyboard", "host_turn_keyboard, host_private_keyboard")
-    game_source = game_source.replace('        parse_mode="HTML",\\n        reply_markup=dispute_keyboard(round_id),\\n', '        parse_mode="HTML",\\n')
+    game_source = game_source.replace('        parse_mode="HTML",\n        reply_markup=dispute_keyboard(round_id),\n', '        parse_mode="HTML",\n')
     game_source = game_source.replace("Придумайте вопрос, ответом на который будет это слово. ", "Напишите вопрос или первую подсказку прямо в игровом чате. ")
     game_path.write_text(game_source, encoding="utf-8")
 
     keyboard_path = root / "app" / "keyboards.py"
     keyboard_source = keyboard_path.read_text(encoding="utf-8")
     keyboard_source = keyboard_source.replace(
-        '[InlineKeyboardButton(text="📝 Подготовить вопрос", url=f"{bot_url}?start=host_{round_id}")],\\n',
+        '[InlineKeyboardButton(text="📝 Подготовить вопрос", url=f"{bot_url}?start=host_{round_id}")],\n',
         '')
     keyboard_source = keyboard_source.replace(
-        '[InlineKeyboardButton(\\n            text="📝 Подготовить вопрос",\\n            url=f"{bot_url}?start=host_{round_id}",\\n        )],\\n',
+        '[InlineKeyboardButton(\n            text="📝 Подготовить вопрос",\n            url=f"{bot_url}?start=host_{round_id}",\n        )],\n',
         '')
     keyboard_source = keyboard_source.replace(
-        '        [InlineKeyboardButton(text="⚖️ Спорные ситуации", callback_data=f"admin:disputes:{chat_id}")],\\n',
+        '        [InlineKeyboardButton(text="⚖️ Спорные ситуации", callback_data=f"admin:disputes:{chat_id}")],\n',
         '')
     keyboard_path.write_text(keyboard_source, encoding="utf-8")
 
