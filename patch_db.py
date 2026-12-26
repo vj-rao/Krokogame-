@@ -122,16 +122,21 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
     import re
     group_source = re.sub(r"\n@router.callback_query\\(F\\.data\\.startswith\\(\\\"manual:\\\"\\)\\).*?(?=\n@router.callback_query|\n$)", "\n", group_source, flags=re.S)
     group_source = re.sub(r"\n@router.callback_query\\(F\\.data\\.regexp\\(r\\\"\\^dispute:\\\\d\\+\\$\\\"\\)\\)\nasync def dispute_callback.*?(?=\n?$)", "\n", group_source, flags=re.S)
-    group_source = re.sub(
-        r'    if result == "candidate":.*?        return\n(?=    if result == "won":)',
-        '    if result == "candidate":\n        return\n',
-        group_source, flags=re.S)
-    group_source = re.sub(
-        r'\n@router.callback_query\\(F.data.startswith\\("manual:"\\)\\).*?(?=\n@router.callback_query|\\Z)',
-        '\n', group_source, flags=re.S)
-    group_source = re.sub(
-        r'\n@router.callback_query\\(F.data.regexp\\(r"\\^dispute:\\d\\+\\$"\\)\\)\nasync def dispute_callback.*\\Z',
-        '\n', group_source, flags=re.S)
+    candidate_start = group_source.find('    if result == "candidate":')
+    candidate_end = group_source.find('    if result == "won":', candidate_start)
+    if candidate_start >= 0 and candidate_end > candidate_start:
+        group_source = group_source[:candidate_start] + '    if result == "candidate":\\n        return\\n\\n' + group_source[candidate_end:]
+
+    manual_marker = '@router.callback_query(F.data.startswith("manual:"))'
+    if manual_marker in group_source:
+        manual_start = group_source.index(manual_marker)
+        next_callback = group_source.find('@router.callback_query', manual_start + len(manual_marker))
+        if next_callback >= 0:
+            group_source = group_source[:manual_start] + group_source[next_callback:]
+
+    if "async def dispute_callback" in group_source:
+        dispute_start = group_source.rfind("@router.callback_query", 0, group_source.index("async def dispute_callback"))
+        group_source = group_source[:dispute_start].rstrip() + chr(10)
     if 'confirm_keyboard' in group_source or 'async def dispute_callback' in group_source:
         raise RuntimeError("Manual answer confirmation or dispute handler remains in group.py")
     if 'current["status"] == "preparing"' not in group_source:
