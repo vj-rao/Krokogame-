@@ -1,0 +1,12 @@
+services:
+  bot:
+    build: .
+    container_name: krokogame-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_PATH: /data/krokogame.sqlite3
+      TZ: Asia/Almaty
+    volumes:
+      - ./data:/data
