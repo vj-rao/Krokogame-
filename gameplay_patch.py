@@ -137,6 +137,11 @@ async def capture_group_answers(message: Message, db: Database, bot: Bot):
         current["id"], user.id, message.text, normalized, correct, response_ms
     )
     if result == "won" and round_row:
+        # The host announcement stays visible through the round. Once a new
+        # winner is committed, remove that previous host post before starting
+        # the winner/next-round flow.
+        from app.message_cleanup import release_current_host_message
+        await release_current_host_message(bot, message.chat.id)
         me = await bot.get_me()
         await finish_winning_round(
             bot, db, current["id"], round_row, user.id, response_ms,
