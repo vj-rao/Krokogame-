@@ -105,17 +105,42 @@ def patch_database(root: Path) -> None:
             ]
             if stale_phrase_ids:
                 await db.executemany("DELETE FROM words WHERE id=?", stale_phrase_ids)
+            await db.execute("UPDATE words SET category=TRIM(category)")
             await db.execute("UPDATE words SET category='Спорт' WHERE category='Спорт и игры'")
+            allowed_categories = [
+                "Животные", "Еда", "География", "Города и страны", "Природа",
+                "Профессии", "Техника", "Транспорт", "Спорт", "Музыка",
+                "Искусство", "Космос", "Наука", "Предметы", "Эмоции и понятия",
+                "Развлечения", "Разное",
+            ]
+            category_slots = ",".join("?" for _ in allowed_categories)
+            await db.execute(
+                "UPDATE words SET category='Разное' WHERE category NOT IN (" + category_slots + ")",
+                allowed_categories,
+            )
             count_cur = await db.execute("SELECT COUNT(*) FROM words WHERE active=1")
             word_count = int((await count_cur.fetchone())[0])
             category_cur = await db.execute(
                 "SELECT COUNT(DISTINCT category) FROM words WHERE active=1"
             )
             category_count = int((await category_cur.fetchone())[0])
-            logging.info(
-                "Krokogame word bank ready: %s active words in %s categories",
-                word_count, category_count
+            theme_cur = await db.execute(
+                "SELECT category, COUNT(*) AS word_count FROM words WHERE active=1 "
+                "GROUP BY category ORDER BY category"
             )
+            theme_rows = await theme_cur.fetchall()
+            theme_summary = ", ".join(
+                f"{row['category']}={row['word_count']}" for row in theme_rows
+            )
+            phrase_cur = await db.execute(
+                "SELECT COUNT(*) FROM words WHERE active=1 AND instr(trim(word), ' ') > 0"
+            )
+            phrase_count = int((await phrase_cur.fetchone())[0])
+            logging.info(
+                "Krokogame word bank ready: %s active words in %s categories; %s curated phrases",
+                word_count, category_count, phrase_count
+            )
+            logging.info("Krokogame theme counts: %s", theme_summary)
             await db.commit()
 
     async def register_chat"""
