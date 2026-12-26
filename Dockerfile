@@ -3,6 +3,7 @@ WORKDIR /app
 
 COPY bundle/ /tmp/bundle/
 COPY patch_db.py /tmp/patch_db.py
+COPY gameplay_patch.py /tmp/gameplay_patch.py
 COPY message_cleanup_patch.py /tmp/message_cleanup_patch.py
 COPY wordbank.json /tmp/wordbank.json
 COPY questionbank.json /tmp/questionbank.json
@@ -23,6 +24,7 @@ RUN set -eux; base64 -d /tmp/source.b64 > /tmp/source.zip
 RUN set -eux; python -c "import zipfile; zipfile.ZipFile('/tmp/source.zip').extractall('/tmp/source')"
 RUN set -eux; cp -a /tmp/source/kroko_shop/. /app/
 RUN set -eux; python /tmp/patch_db.py /app
+RUN set -eux; python /tmp/gameplay_patch.py /app
 RUN set -eux; python /tmp/message_cleanup_patch.py
 RUN set -eux; python -m compileall -q /app/app /app/tests
 RUN set -eux; pip install --no-cache-dir -r /app/requirements.txt
