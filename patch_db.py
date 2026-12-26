@@ -51,6 +51,42 @@ def patch_database(root: Path) -> None:
 
     db_path.write_text(source, encoding="utf-8")
 
+    # The source bundle can contain an older keyboard module; add the two
+    # host controls required by the updated game service when they are absent.
+    keyboard_path = root / "app" / "keyboards.py"
+    keyboard_source = keyboard_path.read_text(encoding="utf-8")
+    keyboard_additions = '''
+
+def host_turn_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMarkup:
+    bot_url = f"https://t.me/{bot_username}"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👁 Показать слово (только ведущему)", callback_data=f"word:show:{round_id}")],
+        [InlineKeyboardButton(text="✍️ Заменить слово", url=f"{bot_url}?start=custom_{round_id}")],
+        [InlineKeyboardButton(text="📝 Подготовить вопрос", url=f"{bot_url}?start=host_{round_id}")],
+    ])
+
+
+def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMarkup:
+    bot_url = f"https://t.me/{bot_username}"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✍️ Заменить слово", url=f"{bot_url}?start=custom_{round_id}")],
+        [InlineKeyboardButton(text="📝 Подготовить вопрос", url=f"{bot_url}?start=host_{round_id}")],
+    ])
+'''
+    if "def host_turn_keyboard(" not in keyboard_source:
+        if "InlineKeyboardMarkup" not in keyboard_source or "InlineKeyboardButton" not in keyboard_source:
+            raise RuntimeError("Keyboard module does not import Telegram inline keyboard types")
+        keyboard_source += keyboard_additions
+    if "def host_private_keyboard(" not in keyboard_source:
+        if "def host_turn_keyboard(" in keyboard_source and "host_turn_keyboard" not in keyboard_source:
+            raise RuntimeError("Host keyboard patch failed")
+        if "def host_private_keyboard(" not in keyboard_source:
+            keyboard_source += keyboard_additions[keyboard_additions.find("\\ndef host_private_keyboard("):]
+    if "def host_turn_keyboard(" not in keyboard_source or "def host_private_keyboard(" not in keyboard_source:
+        raise RuntimeError("Required host keyboard functions are still missing")
+    keyboard_path.write_text(keyboard_source, encoding="utf-8")
+
+
     test_path = root / "tests" / "test_database.py"
     if test_path.exists():
         test_source = test_path.read_text(encoding="utf-8")
