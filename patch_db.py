@@ -120,8 +120,6 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
         '    if result == "candidate":\n        try:\n            await bot.send_message(\n                current["host_user_id"],\n                f"🔎 Проверка ответа в раунде #{current[\'id\']}\nИгрок: {html.escape(message.from_user.full_name)}\nОтвет: {html.escape(message.text)}",\n                reply_markup=confirm_keyboard("manual", current["id"], message.from_user.id),\n            )\n        except Exception:\n            await message.answer("Ведущий должен открыть личные сообщения с ботом, чтобы подтвердить ответ.")\n        return\n',
         '    if result == "candidate":\n        return\n', 1)
     import re
-    group_source = re.sub(r"\n@router.callback_query\\(F\\.data\\.startswith\\(\\\"manual:\\\"\\)\\).*?(?=\n@router.callback_query|\n$)", "\n", group_source, flags=re.S)
-    group_source = re.sub(r"\n@router.callback_query\\(F\\.data\\.regexp\\(r\\\"\\^dispute:\\\\d\\+\\$\\\"\\)\\)\nasync def dispute_callback.*?(?=\n?$)", "\n", group_source, flags=re.S)
     candidate_start = group_source.find('    if result == "candidate":')
     candidate_end = group_source.find('    if result == "won":', candidate_start)
     if candidate_start >= 0 and candidate_end > candidate_start:
