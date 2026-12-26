@@ -85,6 +85,100 @@ def host_private_keyboard(bot_username: str, round_id: int) -> InlineKeyboardMar
     keyboard_path.write_text(keyboard_source, encoding="utf-8")
 
 
+
+    # Krokogame gameplay simplification: no host approval, no result disputes,
+    # host posts the question/hint in the group, and every correct guess = 1 point.
+    group_path = root / "app" / "handlers" / "group.py"
+    group_source = group_path.read_text(encoding="utf-8")
+    group_source = group_source.replace("from app.keyboards import confirm_keyboard\\n", "")
+    group_source = group_source.replace(
+        '    if not current or current["status"] != "active":\\n        return\\n',
+        '''    if not current:
+        return
+    if current["status"] == "preparing":
+        if current["host_user_id"] != message.from_user.id:
+            return
+        settings = await db.get_chat(message.chat.id)
+        timeout = int(settings["answer_timeout_sec"] if settings else 60)
+        aliases = json.loads(current.get("aliases_json") or "[]")
+        activated = await db.activate_round(current["id"], message.text.strip(), aliases, timeout)
+        if activated:
+            await message.reply(
+                f"🎯 Вопрос ведущего принят! Раунд начался.\\n"
+                f"⏳ Время на ответ: {timeout} секунд. Пишите ответ отдельным сообщением."
+            )
+        else:
+            await message.reply("Не удалось запустить раунд — попробуйте отправить вопрос ещё раз.")
+        return
+    if current["status"] != "active" or current["host_user_id"] == message.from_user.id:
+        return
+''', 1)
+    group_source = group_source.replace(
+        '    manual_mode = bool(settings and settings["answer_mode"] == "host")\\n',
+        '    manual_mode = False\\n', 1)
+    group_source = group_source.replace(
+        '    if result == "candidate":\\n        try:\\n            await bot.send_message(\\n                current["host_user_id"],\\n                f"🔎 Проверка ответа в раунде #{current[\'id\']}\\nИгрок: {html.escape(message.from_user.full_name)}\\nОтвет: {html.escape(message.text)}",\\n                reply_markup=confirm_keyboard("manual", current["id"], message.from_user.id),\\n            )\\n        except Exception:\\n            await message.answer("Ведущий должен открыть личные сообщения с ботом, чтобы подтвердить ответ.")\\n        return\\n',
+        '    if result == "candidate":\\n        return\\n', 1)
+    import re
+    group_source = re.sub(r"\\n@router.callback_query\\(F\\.data\\.startswith\\(\\\"manual:\\\"\\)\\).*?(?=\\n@router.callback_query|\\n$)", "\\n", group_source, flags=re.S)
+    group_source = re.sub(r"\\n@router.callback_query\\(F\\.data\\.regexp\\(r\\\"\\^dispute:\\\\d\\+\\$\\\"\\)\\)\\nasync def dispute_callback.*?(?=\\n?$)", "\\n", group_source, flags=re.S)
+    group_path.write_text(group_source, encoding="utf-8")
+
+    game_path = root / "app" / "services" / "game.py"
+    game_source = game_path.read_text(encoding="utf-8")
+    game_source = game_source.replace("host_turn_keyboard, host_private_keyboard, dispute_keyboard, confirm_keyboard", "host_turn_keyboard, host_private_keyboard")
+    game_source = game_source.replace('        parse_mode="HTML",\\n        reply_markup=dispute_keyboard(round_id),\\n', '        parse_mode="HTML",\\n')
+    game_source = game_source.replace("Придумайте вопрос, ответом на который будет это слово. ", "Напишите вопрос или первую подсказку прямо в игровом чате. ")
+    game_path.write_text(game_source, encoding="utf-8")
+
+    keyboard_path = root / "app" / "keyboards.py"
+    keyboard_source = keyboard_path.read_text(encoding="utf-8")
+    keyboard_source = keyboard_source.replace(
+        '[InlineKeyboardButton(text="📝 Подготовить вопрос", url=f"{bot_url}?start=host_{round_id}")],\\n',
+        '')
+    keyboard_source = keyboard_source.replace(
+        '[InlineKeyboardButton(\\n            text="📝 Подготовить вопрос",\\n            url=f"{bot_url}?start=host_{round_id}",\\n        )],\\n',
+        '')
+    keyboard_source = keyboard_source.replace(
+        '        [InlineKeyboardButton(text="⚖️ Спорные ситуации", callback_data=f"admin:disputes:{chat_id}")],\\n',
+        '')
+    keyboard_path.write_text(keyboard_source, encoding="utf-8")
+
+    db_path = root / "app" / "db.py"
+    db_source = db_path.read_text(encoding="utf-8")
+    db_source = db_source.replace(
+        'manual_mode = bool(chat_row and chat_row["answer_mode"] == "host")',
+        'manual_mode = False', 1)
+    db_source = db_source.replace(
+        'points = int(chat["points_per_win"] if chat else 10)',
+        'points = 1', 1)
+    db_source = db_source.replace(
+        'tournament_points = int(tournament["points_per_win"])',
+        'tournament_points = 1', 1)
+    db_source = db_source.replace(
+        'general_points = int(chat["points_per_win"] if chat else 10)',
+        'general_points = 1', 1)
+    db_source = db_source.replace(
+        'tournament_points = int(tournament["points_per_win"])',
+        'tournament_points = 1', 1)
+    db_path.write_text(db_source, encoding="utf-8")
+
+    texts_path = root / "app" / "texts.py"
+    texts_source = texts_path.read_text(encoding="utf-8")
+    texts_source = texts_source.replace(
+        "Ведущий придумывает вопрос или подсказку, ответом на которые будет загаданное слово, и публикует их в группе.",
+        "Ведущий пишет вопрос или подсказку прямо в группе. Бот автоматически запускает раунд.")
+    texts_source = texts_source.replace(
+        "При автоматической проверке побеждает первый участник, чей ответ совпал с загаданным словом или добавленным вариантом. В режиме проверки ведущим ответ подтверждает ведущий. Победитель получает очки и становится следующим ведущим.",
+        "Бот автоматически проверяет ответы. Первый правильный ответ приносит ровно 1 балл в рейтинг и право стать следующим ведущим.")
+    texts_source = texts_source.replace(
+        "После завершения раунда результат можно оспорить кнопкой «Оспорить результат». Решение принимает администратор. ",
+        "")
+    texts_source = texts_source.replace(
+        "На ответ даётся время, установленное администрацией группы. За победу начисляются очки общего рейтинга; во время активного турнира также начисляются турнирные очки.",
+        "На ответ даётся время, установленное администрацией группы. За каждый правильный ответ начисляется ровно 1 балл в общий рейтинг и, при активном турнире, 1 балл в турнирный рейтинг.")
+    texts_path.write_text(texts_source, encoding="utf-8")
+
     test_path = root / "tests" / "test_database.py"
     if test_path.exists():
         test_source = test_path.read_text(encoding="utf-8")
