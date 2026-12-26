@@ -314,7 +314,7 @@ def patch_database(root: Path) -> None:
                         (int(word_row["id"]), template_text, template_hint),
                     )
 
-                        question_count_cur = await db.execute(
+            question_count_cur = await db.execute(
                 "SELECT COUNT(*) FROM word_questions WHERE active=1"
             )
             question_count = int((await question_count_cur.fetchone())[0])
