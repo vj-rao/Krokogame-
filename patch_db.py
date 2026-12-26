@@ -84,6 +84,11 @@ def patch_database(root: Path) -> None:
     if bank_import not in source or "DEFAULT_WORDS + EXTRA_WORDS" not in source:
         raise RuntimeError("Word bank seed integration failed")
 
+    if "import logging" not in source:
+        if "import json" not in source:
+            raise RuntimeError("Could not add logging import for dictionary startup stats")
+        source = source.replace("import json", "import json" + chr(10) + "import logging", 1)
+
     seed_end = """                )
             await db.commit()
 
@@ -106,7 +111,11 @@ def patch_database(root: Path) -> None:
                 "SELECT COUNT(DISTINCT category) FROM words WHERE active=1"
             )
             category_count = int((await category_cur.fetchone())[0])
-            print(f"Krokogame word bank ready: {word_count} active words in {category_count} categories")
+            await db.execute("UPDATE words SET category='Спорт' WHERE category='Спорт и игры'")
+            logging.info(
+                "Krokogame word bank ready: %s active words in %s categories",
+                word_count, category_count
+            )
             await db.commit()
 
     async def register_chat"""
